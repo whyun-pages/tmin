@@ -1,0 +1,5 @@
+/bin/
+*.syso
+*.log
+*.tmp
+/frontend/bindings/

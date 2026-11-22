@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>替明 · Excel 测试数据生成器</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong>替明</strong><span>Excel 测试数据生成器</span></div></div>
+    <div class="local-status"><span></span>仅在本机处理</div>
+  </header>
+  <nav class="workflow" aria-label="处理流程"><span id="step1" class="active">1 选择工作簿</span><b aria-hidden="true">/</b><span id="step2">2 确认替换规则</span><b aria-hidden="true">/</b><span id="step3">3 预览并导出</span></nav>
+  <main id="welcome">
+    <section class="welcome-copy"><p class="intro-label">交付结构，使用虚构数据</p><h1>让开发者理解业务，<br>无需接触真实记录。</h1><p>按字段生成测试值，保留主键关联、日期先后和计算逻辑。处理完成后，导出一份新的 Excel。</p><div class="open-controls"><label for="header-row">表头所在行</label><input id="header-row" type="number" min="1" max="100" value="1"><button id="open-first" class="primary">选择 Excel 文件</button></div><button id="demo-first" class="link-button">打开虚构演示，查看关联与公式</button><p class="file-hint">支持 .xlsx，最大 32 MB，最多 20 万个单元格。<br>每张表需使用同一表头行，数据区域不支持合并单元格。</p></section>
+    <section class="example-sheet" aria-label="测试数据示例"><div class="sheet-caption"><span>订单 / 生成示例</span><span class="synthetic-tag">虚构数据</span></div><table><thead><tr><th>客户 ID</th><th>数量</th><th>单价</th><th>总金额</th></tr></thead><tbody><tr><td>TEST_C001</td><td>3</td><td>28.50</td><td class="formula-value">85.50</td></tr><tr><td>TEST_C002</td><td>5</td><td>16.00</td><td class="formula-value">80.00</td></tr><tr><td>TEST_C001</td><td>2</td><td>45.00</td><td class="formula-value">90.00</td></tr></tbody></table><div class="example-note"><span class="relation-line" aria-hidden="true"></span><div><strong>同一客户，始终关联同一测试 ID</strong><p>金额根据生成的数量和单价重新计算。</p></div></div><div class="example-foot">原文件只读使用，输出文件重新创建。</div></section>
+  </main>
+  <main id="workspace" hidden>
+    <aside class="sheets-panel"><div class="side-heading">工作簿<button id="open-another" class="text-button">更换</button></div><div id="book-name" class="book-name"></div><p class="small muted">勾选需要交付的工作表</p><div id="sheet-list"></div><div class="sidebar-actions"><button id="save-config" class="secondary">保存规则</button><button id="load-config" class="secondary">导入规则</button><button id="demo-again" class="text-button">打开虚构演示</button></div><p class="sidebar-note">表名、列名和行数会保留。隐藏工作表默认不导出，可手动选择。</p></aside>
+    <section class="content-panel"><div class="content-top"><div><h1 id="sheet-title"></h1><p id="sheet-subtitle" class="muted small"></p></div><button id="confirm-suggested" class="secondary">确认普通字段建议</button></div><div class="tabbar" role="tablist" aria-label="配置与预览"><button id="tab-rules" role="tab" aria-selected="true" class="selected">字段规则<span id="rule-count"></span></button><button id="tab-preview" role="tab" aria-selected="false">生成预览</button></div><div id="rules-view"><div class="table-scroll"><table class="fields-table"><thead><tr><th>字段</th><th>原始类型</th><th>替换方式</th><th>确认状态</th></tr></thead><tbody id="field-rows"></tbody></table></div><div class="rules-note"><strong>关联与公式需明确配置</strong><p>ID 字段请选择主键或关联。枚举值由你填写；含文本常量的原公式需要重写，避免带出真实内容。</p></div></div><div id="preview-view" hidden><div id="preview-summary" class="preview-summary"></div><div class="table-scroll preview-scroll"><table id="preview-table"></table></div><p class="small muted preview-hint">仅展示前 8 行，导出包含全部行。导出与本次预览使用同一份生成结果。</p></div></section>
+    <aside class="editor-panel"><div class="editor-heading"><span>字段设置</span><span id="editor-letter"></span></div><div id="editor-empty" class="muted">选择左侧字段，设置替换规则。</div><form id="rule-form" hidden><h2 id="editor-name"></h2><p id="editor-meta" class="small muted"></p><label for="rule-kind">替换方式</label><select id="rule-kind"></select><div id="rule-options"></div><label class="check-line confirm-rule"><input id="rule-confirmed" type="checkbox"><span>已检查该字段的替换方式与业务约束</span></label><button class="primary full" type="submit">应用字段规则</button><p id="editor-feedback" class="small" role="status"></p></form></aside>
+  </main>
+  <section id="review-panel" hidden><div class="review-options"><label><input type="checkbox" id="preserve-blanks" checked>保留空值位置</label><label><input type="checkbox" id="keep-formulas" checked>导出保留公式（含新计算缓存）</label></div><label class="review-check"><input type="checkbox" id="reviewed"><span>我已确认表名、列名、行数、空值位置、枚举及公式常量可交付，并已配置必要的业务关联。</span></label></section>
+  <footer id="actionbar"><div id="status" role="status" aria-live="polite">选择文件后，只显示字段结构，不展示真实业务值。</div><div class="action-buttons"><button id="generate" class="primary" hidden>生成并校验预览</button><button id="export" class="export-button" hidden disabled>导出测试 Excel</button></div></footer>
+  <div id="busy" hidden role="status"><div class="busy-card"><span class="spinner" aria-hidden="true"></span><strong id="busy-text">正在处理</strong><p>较大的工作簿可能需要一些时间。</p></div></div>
+  <dialog id="error-dialog"><h2>请检查以下问题</h2><p id="error-text"></p><button id="close-error" class="primary">返回修改</button></dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
