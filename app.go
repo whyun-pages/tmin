@@ -207,7 +207,7 @@ func (a *App) LoadConfig() (*synth.Config, error) {
 	}
 	for _, r := range c.Rules {
 		if !keys[r.Key] {
-			return nil, errors.New("规则与当前工作簿不匹配，请使用相同工作表名及列位置的文件")
+			return nil, fmt.Errorf("当前工作簿找不到规则对应的字段 %q，请检查工作表名和列位置", r.Key)
 		}
 	}
 	a.result = nil

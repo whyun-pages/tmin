@@ -1,4 +1,4 @@
-// Package synth generates development fixtures without copying source business values.
+// Package synth generates development fixtures using explicit field rules.
 package synth
 
 import (
@@ -23,6 +23,7 @@ type Cell struct {
 	Raw     string
 	Kind    string
 	Formula string
+	Covered bool
 }
 
 type Column struct {
@@ -35,15 +36,26 @@ type Column struct {
 	NonEmpty       int      `json:"nonEmpty"`
 	FormulaCount   int      `json:"formulaCount"`
 	FormulaSamples []string `json:"formulaSamples"`
+	Covered        bool     `json:"covered,omitempty"`
 	Rule           Rule     `json:"rule"`
 }
 
+// MergeRange uses zero-based data coordinates, with row -1 for the header.
+type MergeRange struct {
+	Row     int `json:"row"`
+	Column  int `json:"column"`
+	RowSpan int `json:"rowSpan"`
+	ColSpan int `json:"colSpan"`
+}
+
 type Sheet struct {
-	Name    string   `json:"name"`
-	Hidden  bool     `json:"hidden"`
-	Rows    int      `json:"rows"`
-	Columns []Column `json:"columns"`
-	Data    [][]Cell `json:"-"`
+	Name          string       `json:"name"`
+	Hidden        bool         `json:"hidden"`
+	Rows          int          `json:"rows"`
+	Columns       []Column     `json:"columns"`
+	Data          [][]Cell     `json:"-"`
+	Merges        []MergeRange `json:"-"`
+	headerCovered []bool
 }
 
 type Book struct {
@@ -51,6 +63,7 @@ type Book struct {
 	HeaderRow int      `json:"headerRow"`
 	Sheets    []Sheet  `json:"sheets"`
 	Warnings  []string `json:"warnings"`
+	date1904  bool
 }
 
 type Rule struct {
@@ -122,6 +135,11 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 	}
 	defer f.Close()
 	b := &Book{Name: filepath.Base(name), HeaderRow: header, Warnings: []string{"仅保留选中工作表的列名和数据区域。标题行之前的内容、图片、批注、隐藏属性、超链接、外部连接、命名区域和原文件元数据不会复制。", "输出保留行数；可选择保留空值位置。这些结构特征及表名、列名仍可能包含业务信息，请在导出前确认。"}}
+	props, err := f.GetWorkbookProps()
+	if err != nil {
+		return nil, err
+	}
+	b.date1904 = props.Date1904 != nil && *props.Date1904
 	total := 0
 	denseTotal := 0
 	for _, sn := range f.GetSheetList() {
@@ -134,18 +152,18 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 			r, e := rows.Columns(excelize.Options{RawCellValue: true})
 			if e != nil {
 				rows.Close()
-				return nil, e
+				return nil, fmt.Errorf("工作表 %s 第 %d 行无法读取：%w", sn, len(raw)+1, e)
 			}
 			total += len(r)
 			if total > MaxCells || len(raw) >= MaxCells {
 				rows.Close()
-				return nil, errors.New("数据区域超过 20 万个单元格或行，请拆分后处理")
+				return nil, fmt.Errorf("读取工作表 %s 第 %d 行时超过 20 万个单元格或行的上限，请拆分后处理", sn, len(raw)+1)
 			}
 			raw = append(raw, r)
 		}
 		if e := rows.Error(); e != nil {
 			rows.Close()
-			return nil, e
+			return nil, fmt.Errorf("工作表 %s 的行数据无法读取：%w", sn, e)
 		}
 		rows.Close()
 		if len(raw) < header {
@@ -157,56 +175,111 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 				width = len(r)
 			}
 		}
+		lastRow := len(raw)
+		var merges []MergeRange
+		headerSources := map[int]string{}
+		sourceMerges, e := f.GetMergeCells(sn, true)
+		if e != nil {
+			return nil, fmt.Errorf("工作表 %s 的合并区域无法读取：%w", sn, e)
+		}
+		for _, m := range sourceMerges {
+			start, end := m.GetStartAxis(), m.GetEndAxis()
+			c1, r1, err := excelize.CellNameToCoordinates(start)
+			if err != nil {
+				return nil, fmt.Errorf("工作表 %s 的合并区域 %s:%s 无效：%w", sn, start, end, err)
+			}
+			c2, r2, err := excelize.CellNameToCoordinates(end)
+			if err != nil {
+				return nil, fmt.Errorf("工作表 %s 的合并区域 %s:%s 无效：%w", sn, start, end, err)
+			}
+			if r1 <= header && r2 > header {
+				return nil, fmt.Errorf("工作表 %s 的合并区域 %s:%s 跨过第 %d 行表头，请调整表头位置或该合并区域", sn, start, end, header)
+			}
+			if r1 < header || (r1 == r2 && c1 == c2) {
+				if r1 < header && r2 == header {
+					for j := c1 - 1; j < c2; j++ {
+						headerSources[j] = start
+					}
+				}
+				continue
+			}
+			merges = append(merges, MergeRange{Row: r1 - header - 1, Column: c1 - 1, RowSpan: r2 - r1 + 1, ColSpan: c2 - c1 + 1})
+			width = max(width, c2)
+			lastRow = max(lastRow, r2)
+		}
 		if width == 0 {
 			continue
 		}
-		if (len(raw)-header+1)*width > MaxCells {
-			return nil, errors.New("工作表矩形区域超过 20 万个单元格，请移除远端数据后重试")
+		if lastRow-header+1 > MaxCells/width {
+			lastCell, _ := excelize.CoordinatesToCellName(width, lastRow)
+			return nil, fmt.Errorf("工作表 %s 的 A%d:%s 区域超过 20 万个单元格，请移除远端数据后重试", sn, header, lastCell)
 		}
-		denseTotal += (len(raw) - header + 1) * width
+		denseTotal += (lastRow - header + 1) * width
 		if denseTotal > MaxCells {
-			return nil, errors.New("全部工作表的数据区域合计超过 20 万个单元格，请拆分后处理")
+			return nil, fmt.Errorf("加入工作表 %s 后，全部工作表的数据区域合计超过 20 万个单元格，请拆分后处理", sn)
 		}
 		visible, _ := f.GetSheetVisible(sn)
-		s := Sheet{Name: sn, Hidden: !visible, Rows: len(raw) - header, Columns: []Column{}, Data: make([][]Cell, len(raw)-header)}
-		merges, e := f.GetMergeCells(sn)
-		if e != nil {
-			return nil, e
+		s := Sheet{Name: sn, Hidden: !visible, Rows: lastRow - header, Columns: []Column{}, Data: make([][]Cell, lastRow-header), Merges: merges, headerCovered: make([]bool, width)}
+		for i := range s.Data {
+			s.Data[i] = make([]Cell, width)
 		}
 		for _, m := range merges {
-			_, r, _ := excelize.CellNameToCoordinates(m.GetEndAxis())
-			if r > header {
-				return nil, fmt.Errorf("工作表 %s 的数据区域存在合并单元格，请先整理为一行表头的明细表", sn)
+			for i := m.Row; i < m.Row+m.RowSpan; i++ {
+				for j := m.Column; j < m.Column+m.ColSpan; j++ {
+					if i == m.Row && j == m.Column {
+						continue
+					}
+					if i == -1 {
+						s.headerCovered[j] = true
+					} else {
+						s.Data[i][j] = Cell{Kind: "blank", Covered: true}
+					}
+				}
 			}
 		}
 		for j := 0; j < width; j++ {
 			letter, _ := excelize.ColumnNumberToName(j + 1)
 			heading := ""
-			if j < len(raw[header-1]) {
-				heading = raw[header-1][j]
-			}
-			axis := fmt.Sprintf("%s%d", letter, header)
-			formula, _ := f.GetCellFormula(sn, axis)
-			if formula != "" {
-				return nil, fmt.Errorf("工作表 %s 的表头含公式，请先改为普通字段名", sn)
+			if !s.headerCovered[j] {
+				if j < len(raw[header-1]) {
+					heading = raw[header-1][j]
+				}
+				axis := fmt.Sprintf("%s%d", letter, header)
+				anchor := headerSources[j]
+				if anchor != "" {
+					axis = anchor
+				}
+				formula, err := f.GetCellFormula(sn, axis)
+				if err != nil {
+					return nil, fmt.Errorf("%s!%s 无法读取表头公式：%w", sn, axis, err)
+				}
+				if formula != "" {
+					if anchor != "" {
+						return nil, fmt.Errorf("%s!%s 含公式，其合并区域覆盖了第 %d 行表头，请调整表头位置或将公式改为普通字段名", sn, axis, header)
+					}
+					return nil, fmt.Errorf("%s!%s 的表头含公式，请先改为普通字段名", sn, axis)
+				}
 			}
 			if heading == "" {
 				heading = "字段_" + letter
 			}
 			col := Column{Key: sn + "!" + letter, Sheet: sn, Index: j, Letter: letter, Name: heading, FormulaSamples: []string{}}
 			types := map[string]int{}
-			for i := header; i < len(raw); i++ {
-				if s.Data[i-header] == nil {
-					s.Data[i-header] = make([]Cell, width)
+			covered := 0
+			for i, row := range s.Data {
+				if row[j].Covered {
+					covered++
+					continue
 				}
 				v := ""
-				if j < len(raw[i]) {
-					v = raw[i][j]
+				rawIndex := i + header
+				if rawIndex < len(raw) && j < len(raw[rawIndex]) {
+					v = raw[rawIndex][j]
 				}
-				axis = fmt.Sprintf("%s%d", letter, i+1)
-				formula, e = f.GetCellFormula(sn, axis)
+				axis := fmt.Sprintf("%s%d", letter, rawIndex+1)
+				formula, e := f.GetCellFormula(sn, axis)
 				if e != nil {
-					return nil, e
+					return nil, fmt.Errorf("%s!%s 无法读取公式：%w", sn, axis, e)
 				}
 				kind := "blank"
 				if formula != "" {
@@ -218,7 +291,7 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 				} else if v != "" {
 					t, e := f.GetCellType(sn, axis)
 					if e != nil {
-						return nil, e
+						return nil, fmt.Errorf("%s!%s 无法识别单元格类型：%w", sn, axis, e)
 					}
 					kind = "text"
 					if t == excelize.CellTypeBool {
@@ -236,12 +309,13 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 						kind = "date"
 					}
 				}
-				s.Data[i-header][j] = Cell{Raw: v, Kind: kind, Formula: formula}
+				row[j] = Cell{Raw: v, Kind: kind, Formula: formula}
 				if kind != "blank" {
 					col.NonEmpty++
 					types[kind]++
 				}
 			}
+			col.Covered = covered > 0 && covered == s.Rows
 			col.Type = "blank"
 			if len(types) == 1 {
 				for k := range types {

@@ -33,7 +33,7 @@ func (g *generator) validateFormulaGraph() error {
 			}
 			s := g.sheets[sheet]
 			if s == nil {
-				return g.fieldError(loc, errors.New("公式引用了未选中的工作表"))
+				return g.fieldError(loc, fmt.Errorf("公式引用了未选中的工作表 %q", sheet))
 			}
 			bounds := strings.Split(strings.ReplaceAll(ref, "$", ""), ":")
 			if len(bounds) > 2 {
@@ -57,7 +57,7 @@ func (g *generator) validateFormulaGraph() error {
 				r1, r2 = r2, r1
 			}
 			if r1 < g.book.HeaderRow || r2 > g.book.HeaderRow+s.Rows || c2 > len(s.Columns) {
-				return g.fieldError(loc, fmt.Errorf("%s 的公式引用超出已导出的数据区域，请重新配置", loc.sheet))
+				return g.fieldError(loc, fmt.Errorf("引用 %s!%s 超出已导出的数据区域，请重新配置", sheet, ref))
 			}
 			count += (r2 - r1 + 1) * (c2 - c1 + 1)
 			if count > 2000000 {
@@ -83,7 +83,7 @@ func (g *generator) validateFormulaGraph() error {
 			return nil
 		}
 		if state[loc] == 1 {
-			return g.fieldError(loc, fmt.Errorf("%s 第 %d 行的公式存在循环依赖", loc.sheet, loc.row+g.book.HeaderRow+1))
+			return g.fieldError(loc, errors.New("公式存在循环依赖"))
 		}
 		if depth > 512 {
 			return g.fieldError(loc, errors.New("公式依赖超过 512 层，请简化计算"))
