@@ -36,6 +36,15 @@ type Result struct {
 	Bytes         []byte         `json:"-"`
 	Config        Config         `json:"-"`
 }
+// FieldError identifies the field responsible for a generation failure.
+type FieldError struct {
+	Key string
+	Err error
+}
+
+func (e *FieldError) Error() string { return e.Err.Error() }
+func (e *FieldError) Unwrap() error { return e.Err }
+
 type location struct {
 	sheet    string
 	row, col int
@@ -62,35 +71,16 @@ func Generate(b *Book, c Config) (*Result, error) {
 	if c.Version != 1 {
 		return nil, errors.New("配置版本不兼容")
 	}
-	g := &generator{book: b, cfg: c, out: excelize.NewFile(), rules: map[string]Rule{}, cols: map[string]Column{}, sheets: map[string]*Sheet{}, values: map[location]any{}, states: map[location]int{}, ids: map[string]map[string]any{}, formulas: map[location]string{}}
+	g, chosen, err := ruleValidator(b, c)
+	if err != nil {
+		return nil, err
+	}
+	g.out = excelize.NewFile()
 	defer g.out.Close()
-	chosen := map[string]bool{}
-	for _, n := range c.Sheets {
-		if chosen[n] {
-			return nil, errors.New("工作表选择重复")
-		}
-		chosen[n] = true
-	}
-	for i := range b.Sheets {
-		s := &b.Sheets[i]
-		if chosen[s.Name] {
-			g.sheets[s.Name] = s
-			for _, col := range s.Columns {
-				g.cols[col.Key] = col
-			}
-		}
-	}
-	if len(g.sheets) == 0 || len(g.sheets) != len(chosen) {
-		return nil, errors.New("请选择有效的工作表")
-	}
-	for _, r := range c.Rules {
-		if _, ok := g.cols[r.Key]; ok {
-			if _, exists := g.rules[r.Key]; exists {
-				return nil, errors.New("字段规则重复")
-			}
-			g.rules[r.Key] = r
-		}
-	}
+	g.values = map[location]any{}
+	g.states = map[location]int{}
+	g.ids = map[string]map[string]any{}
+	g.formulas = map[location]string{}
 	for _, s := range b.Sheets {
 		if g.sheets[s.Name] == nil {
 			continue
@@ -98,10 +88,10 @@ func Generate(b *Book, c Config) (*Result, error) {
 		for _, col := range s.Columns {
 			r, ok := g.rules[col.Key]
 			if !ok || !r.Confirmed || r.Kind == "pending" {
-				return nil, fmt.Errorf("请配置并确认 %s · %s（%s列）", s.Name, col.Name, col.Letter)
+				return nil, &FieldError{col.Key, fmt.Errorf("请配置并确认 %s · %s（%s列）", s.Name, col.Name, col.Letter)}
 			}
 			if err := g.validate(col, r); err != nil {
-				return nil, fmt.Errorf("%s · %s：%w", s.Name, col.Name, err)
+				return nil, &FieldError{col.Key, fmt.Errorf("%s · %s：%w", s.Name, col.Name, err)}
 			}
 		}
 	}
@@ -128,7 +118,7 @@ func Generate(b *Book, c Config) (*Result, error) {
 		for _, col := range s.Columns {
 			if g.rules[col.Key].Kind == "id" {
 				if err := g.buildIDs(s, col, g.rules[col.Key]); err != nil {
-					return nil, err
+					return nil, &FieldError{col.Key, err}
 				}
 			}
 		}
@@ -192,7 +182,7 @@ func Generate(b *Book, c Config) (*Result, error) {
 		axis, _ := excelize.CoordinatesToCellName(loc.col+1, loc.row+b.HeaderRow+1)
 		value, e := g.out.CalcCellValue(loc.sheet, axis, excelize.Options{RawCellValue: true, MaxCalcIterations: 1000})
 		if e != nil || strings.HasPrefix(value, "#") {
-			return nil, fmt.Errorf("%s!%s 公式无法通过校验，请检查引用、循环或不支持的函数", loc.sheet, axis)
+			return nil, g.fieldError(loc, fmt.Errorf("%s!%s 公式无法通过校验，请检查引用、循环或不支持的函数", loc.sheet, axis))
 		}
 		if caches[loc.sheet] == nil {
 			caches[loc.sheet] = map[string]string{}
@@ -201,7 +191,7 @@ func Generate(b *Book, c Config) (*Result, error) {
 		var typed any = value
 		if n, e := strconv.ParseFloat(value, 64); e == nil {
 			if math.IsInf(n, 0) || math.IsNaN(n) {
-				return nil, errors.New("公式结果超出有效范围")
+				return nil, g.fieldError(loc, errors.New("公式结果超出有效范围"))
 			}
 			typed = n
 		} else if value == "TRUE" {
@@ -268,6 +258,65 @@ func firstSelected(b *Book, c map[string]bool) int {
 		}
 	}
 	return -1
+}
+
+// ValidateRule checks a draft using the same rule validation as Generate.
+// Unselected sheets may still be configured for later use.
+func ValidateRule(b *Book, c Config, draft Rule) error {
+	selected := append([]string(nil), c.Sheets...)
+	for _, sheet := range b.Sheets {
+		for _, col := range sheet.Columns {
+			if col.Key != draft.Key {
+				continue
+			}
+			included := false
+			for _, name := range selected {
+				included = included || name == sheet.Name
+			}
+			if !included {
+				selected = append(selected, sheet.Name)
+			}
+			c.Sheets = selected
+			g, _, err := ruleValidator(b, c)
+			if err != nil {
+				return err
+			}
+			return g.validate(col, draft)
+		}
+	}
+	return errors.New("字段不属于当前工作簿")
+}
+
+func ruleValidator(b *Book, c Config) (*generator, map[string]bool, error) {
+	g := &generator{book: b, cfg: c, rules: map[string]Rule{}, cols: map[string]Column{}, sheets: map[string]*Sheet{}}
+	chosen := map[string]bool{}
+	for _, n := range c.Sheets {
+		if chosen[n] {
+			return nil, nil, errors.New("工作表选择重复")
+		}
+		chosen[n] = true
+	}
+	for i := range b.Sheets {
+		s := &b.Sheets[i]
+		if chosen[s.Name] {
+			g.sheets[s.Name] = s
+			for _, col := range s.Columns {
+				g.cols[col.Key] = col
+			}
+		}
+	}
+	if len(g.sheets) == 0 || len(g.sheets) != len(chosen) {
+		return nil, nil, errors.New("请选择有效的工作表")
+	}
+	for _, r := range c.Rules {
+		if _, ok := g.cols[r.Key]; ok {
+			if _, exists := g.rules[r.Key]; exists {
+				return nil, nil, errors.New("字段规则重复")
+			}
+			g.rules[r.Key] = r
+		}
+	}
+	return g, chosen, nil
 }
 
 func (g *generator) validate(c Column, r Rule) error {
@@ -426,7 +475,20 @@ func (g *generator) buildIDs(s Sheet, c Column, r Rule) error {
 	return nil
 }
 
+func (g *generator) fieldError(loc location, err error) error {
+	return &FieldError{Key: g.sheets[loc.sheet].Columns[loc.col].Key, Err: err}
+}
+
 func (g *generator) value(loc location) (any, error) {
+	value, err := g.generateValue(loc)
+	var fieldError *FieldError
+	if err != nil && !errors.As(err, &fieldError) {
+		err = g.fieldError(loc, err)
+	}
+	return value, err
+}
+
+func (g *generator) generateValue(loc location) (any, error) {
 	if g.states[loc] == 2 {
 		return g.values[loc], nil
 	}
@@ -572,17 +634,17 @@ func (g *generator) formula(sheet string, row int, formula string, custom bool) 
 		return "", errors.New("公式超过 4096 字符")
 	}
 	if custom {
-		var invalid bool
+		var invalidColumn string
 		f = placeholder.ReplaceAllStringFunc(f, func(m string) string {
 			letter := strings.ToUpper(strings.Trim(m, "{}"))
 			n, e := excelize.ColumnNameToNumber(letter)
 			if e != nil || n > len(g.sheets[sheet].Columns) {
-				invalid = true
+				invalidColumn = letter
 			}
 			return fmt.Sprintf("%s%d", letter, row+g.book.HeaderRow+1)
 		})
-		if invalid {
-			return "", errors.New("公式中的列字母不存在")
+		if invalidColumn != "" {
+			return "", fmt.Errorf("公式中的 %s 列不存在", invalidColumn)
 		}
 	} else if strings.Contains(f, `"`) {
 		return "", errors.New("原公式含文本常量，请改用自定义公式重新填写可交付的常量")
