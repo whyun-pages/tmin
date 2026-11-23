@@ -83,6 +83,38 @@ func (a *App) Generate(c synth.Config) (*synth.Result, error) {
 	return r, nil
 }
 
+// ValidateRule returns a message for invalid field parameters.
+func (a *App) ValidateRule(c synth.Config, draft synth.Rule) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.book == nil {
+		return "请先选择 Excel 或打开演示"
+	}
+	if err := synth.ValidateRule(a.book, c, draft); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+type PreviewResponse struct {
+	Result   *synth.Result `json:"result,omitempty"`
+	FieldKey string        `json:"fieldKey,omitempty"`
+	Message  string        `json:"message,omitempty"`
+}
+
+// GeneratePreview exposes actionable field errors to the editor.
+func (a *App) GeneratePreview(c synth.Config) (*PreviewResponse, error) {
+	result, err := a.Generate(c)
+	var fieldError *synth.FieldError
+	if errors.As(err, &fieldError) {
+		return &PreviewResponse{FieldKey: fieldError.Key, Message: fieldError.Error()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &PreviewResponse{Result: result}, nil
+}
+
 func (a *App) Export(c synth.Config) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
