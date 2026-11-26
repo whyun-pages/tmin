@@ -26,3 +26,60 @@
 .workflow{font-size:13px;gap:15px}
 .workflow .active{background:#e1f1f4;border-radius:16px;padding:5px 12px}
 .action-buttons{flex-wrap:wrap;justify-content:flex-end}
+
+/* Busy overlay: blocks input at once, shows the card only for slow work. */
+#busy{background:transparent}
+#busy .busy-card{visibility:hidden}
+#busy.visible{background:#20384440}
+#busy.visible .busy-card{visibility:visible}
+
+/* Header row control in the workspace. */
+.header-control{margin:-4px 0 20px;padding:10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.header-control label{display:block;font-size:11px;color:var(--muted);margin-bottom:6px}
+.header-control>div{display:flex;align-items:center;gap:8px}
+.header-control input{width:60px;padding:5px 7px;font-size:12px}
+.header-control button{font-size:12px}
+.header-control p{margin-top:6px;font-size:10px;line-height:1.6}
+
+/* Field table: state icons, selection and errors. */
+.content-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.fields-table th.pick,.fields-table td.pick{width:36px;padding-right:0}
+.fields-table td.pick+td,.fields-table th.pick+th{padding-left:10px!important}
+.fields-table tbody tr:focus-visible{outline:2px solid #8db7f3;outline-offset:-2px}
+.fields-table tbody tr.row-error{background:#fdf1f2}
+.fields-table tbody tr.row-error.selected{box-shadow:inset 3px 0 #a22533}
+.state-covered{color:#8a9ba3;font-size:11px}
+.fields-table .state-error{font-weight:600}
+.original-tag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:3px;background:#fff1dc;color:#8a4b00;border:1px solid #f0d2a4;font-size:10px;font-weight:600;vertical-align:middle}
+.batch-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 24px 0;padding:10px 12px;background:#edf5f7;border:1px solid #d3e2e7;border-radius:6px;font-size:12px}
+.batch-bar select{padding:6px 8px;font-size:12px}
+.batch-bar button{padding:6px 10px;font-size:12px}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* Editor: guidance, jumps and live samples. */
+#rule-options .hint.warn{color:#8a4b00;background:#fff7ea;border-left:3px solid #e0aa50;padding:8px 10px}
+.jump-list{display:grid;gap:2px;margin-top:6px}
+.jump-list .jump{text-align:left;font-size:12px;white-space:normal}
+.samples{margin-top:14px;font-size:11px;color:var(--muted);line-height:1.8;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.samples:empty{display:none}
+.samples>span{font-weight:600;color:var(--ink)}
+.samples code{font-family:Consolas,monospace;background:#eef3f5;border-radius:3px;padding:1px 6px;color:var(--ink);overflow-wrap:anywhere}
+.samples.sample-error{color:#a22533}
+optgroup{font-style:normal;color:var(--muted)}
+
+/* Review panel and action bar. */
+.review-summary{margin-top:6px;font-size:11px;color:#8a4b00;line-height:1.7;overflow-wrap:anywhere}
+.review-check.attention{animation:attention 1.2s ease 2;border-radius:4px}
+@keyframes attention{0%,100%{background:transparent}50%{background:#fff1dc}}
+#pending-count.ready{color:#286546}
+#generate.blocked{cursor:help}
+
+/* Preview sheet tabs and original-value columns. */
+.preview-sheets{display:flex;gap:6px;flex-wrap:wrap;margin:18px 24px 0}
+.preview-sheets:empty{display:none}
+.preview-sheets button{padding:5px 12px;font-size:12px;font-weight:500;background:#fff;border:1px solid #c7d6dc;color:#314e59;border-radius:14px}
+.preview-sheets button.selected{background:var(--primary);border-color:var(--primary);color:#fff}
+#preview-table .original-col{background:#fff8ec}
+
+/* Choice dialog. */
+.choice-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
