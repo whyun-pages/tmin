@@ -37,7 +37,9 @@ type Column struct {
 	FormulaCount   int      `json:"formulaCount"`
 	FormulaSamples []string `json:"formulaSamples"`
 	Covered        bool     `json:"covered,omitempty"`
-	Rule           Rule     `json:"rule"`
+	// Distinct counts different non-empty values; the values themselves are never exposed.
+	Distinct int  `json:"distinct"`
+	Rule     Rule `json:"rule"`
 }
 
 // MergeRange uses zero-based data coordinates, with row -1 for the header.
@@ -265,6 +267,7 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 			}
 			col := Column{Key: sn + "!" + letter, Sheet: sn, Index: j, Letter: letter, Name: heading, FormulaSamples: []string{}}
 			types := map[string]int{}
+			distinct := map[string]bool{}
 			covered := 0
 			for i, row := range s.Data {
 				if row[j].Covered {
@@ -313,9 +316,11 @@ func Inspect(data []byte, name string, header int) (*Book, error) {
 				if kind != "blank" {
 					col.NonEmpty++
 					types[kind]++
+					distinct[canonical(row[j])] = true
 				}
 			}
 			col.Covered = covered > 0 && covered == s.Rows
+			col.Distinct = len(distinct)
 			col.Type = "blank"
 			if len(types) == 1 {
 				for k := range types {

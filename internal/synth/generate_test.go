@@ -581,3 +581,32 @@ func TestTypedEnumsAndCrossSheetFormulas(t *testing.T) {
 		t.Fatalf("valid cross-sheet formula rejected: %v", e)
 	}
 }
+
+func TestSampleRuleAndDistinctCount(t *testing.T) {
+	b, c := demoForTest(t)
+	if got := b.Sheets[1].Columns[7].Distinct; got != 1 {
+		t.Errorf("status distinct count: got %d, want 1", got)
+	}
+	if got := b.Sheets[1].Columns[0].Distinct; got != 8 {
+		t.Errorf("order id distinct count: got %d, want 8", got)
+	}
+	samples, err := SampleRule(b, c, Rule{Key: "订单!H", Kind: "enum", ValueType: "text", Values: []string{"甲", "乙"}})
+	if err != nil || strings.Join(samples, ",") != "甲,乙,甲" {
+		t.Errorf("enum samples: got %v (%v)", samples, err)
+	}
+	samples, err = SampleRule(b, c, Rule{Key: "客户!B", Kind: "name"})
+	if err != nil || len(samples) != 3 || samples[0] != "测试人员000001" {
+		t.Errorf("name samples: got %v (%v)", samples, err)
+	}
+	samples, err = SampleRule(b, c, Rule{Key: "订单!B", Kind: "foreign", Reference: "客户!A"})
+	if err != nil || len(samples) != 0 {
+		t.Errorf("dependent rules should not be sampled: got %v (%v)", samples, err)
+	}
+	if _, err = SampleRule(b, c, Rule{Key: "订单!C", Kind: "number", Min: 5, Max: 1}); err == nil || !strings.Contains(err.Error(), "最小值不能大于最大值") {
+		t.Errorf("expected range validation, got %v", err)
+	}
+	b.Sheets[0].Data[1][0] = b.Sheets[0].Data[0][0]
+	if _, err = SampleRule(b, c, Rule{Key: "客户!A", Kind: "id", Prefix: "CUS"}); err == nil || !strings.Contains(err.Error(), "主键不唯一") {
+		t.Errorf("expected duplicate key error, got %v", err)
+	}
+}

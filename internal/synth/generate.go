@@ -334,6 +334,64 @@ func ValidateRule(b *Book, c Config, draft Rule) error {
 	return fmt.Errorf("字段 %q 不属于当前工作簿", draft.Key)
 }
 
+// SampleRule generates up to three example values for a draft whose values do
+// not depend on other fields. Dependent rules return no samples.
+func SampleRule(b *Book, c Config, draft Rule) ([]string, error) {
+	switch draft.Kind {
+	case "text", "name", "address", "phone", "email", "bool", "number", "enum", "date", "typed", "id":
+	default:
+		return []string{}, nil
+	}
+	if err := ValidateRule(b, c, draft); err != nil {
+		return nil, err
+	}
+	for i := range b.Sheets {
+		s := &b.Sheets[i]
+		for _, col := range s.Columns {
+			if col.Key != draft.Key {
+				continue
+			}
+			g := &generator{book: b, cfg: c, rules: map[string]Rule{col.Key: draft}, cols: map[string]Column{col.Key: col}, sheets: map[string]*Sheet{s.Name: s}, values: map[location]any{}, states: map[location]int{}, ids: map[string]map[string]any{}, formulas: map[location]string{}}
+			if draft.Kind == "id" {
+				if err := g.buildIDs(*s, col, draft); err != nil {
+					return nil, err
+				}
+			}
+			samples := []string{}
+			for row := 0; row < len(s.Data) && len(samples) < 3; row++ {
+				if cell := s.Data[row][col.Index]; cell.Covered || cell.Kind == "blank" {
+					continue
+				}
+				v, err := g.value(location{s.Name, row, col.Index})
+				if err != nil {
+					return nil, err
+				}
+				if v != nil {
+					samples = append(samples, sampleText(v))
+				}
+			}
+			return samples, nil
+		}
+	}
+	return nil, fmt.Errorf("字段 %q 不属于当前工作簿", draft.Key)
+}
+
+func sampleText(v any) string {
+	switch t := v.(type) {
+	case time.Time:
+		return t.Format("2006-01-02")
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case bool:
+		if t {
+			return "TRUE"
+		}
+		return "FALSE"
+	default:
+		return fmt.Sprint(t)
+	}
+}
+
 func ruleValidator(b *Book, c Config) (*generator, map[string]bool, error) {
 	g := &generator{book: b, cfg: c, rules: map[string]Rule{}, cols: map[string]Column{}, sheets: map[string]*Sheet{}}
 	chosen := map[string]bool{}

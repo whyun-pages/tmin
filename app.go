@@ -17,11 +17,14 @@ type App struct {
 	mu         sync.Mutex
 	book       *synth.Book
 	sourcePath string
+	sourceData []byte
 	result     *synth.Result
+	lastExport string
 }
 type Session struct {
 	Book   *synth.Book  `json:"book"`
 	Config synth.Config `json:"config"`
+	Demo   bool         `json:"demo"`
 }
 
 func (a *App) OpenWorkbook(headerRow int) (*Session, error) {
@@ -51,7 +54,29 @@ func (a *App) OpenWorkbook(headerRow int) (*Session, error) {
 	defer a.mu.Unlock()
 	a.book = b
 	a.sourcePath = path
+	a.sourceData = data
 	a.result = nil
+	a.lastExport = ""
+	return &Session{Book: b, Config: b.DefaultConfig()}, nil
+}
+
+// ReloadWorkbook parses the open file again with another header row, without a file dialog.
+func (a *App) ReloadWorkbook(headerRow int) (*Session, error) {
+	if headerRow < 1 || headerRow > 100 {
+		return nil, errors.New("表头行必须为 1 到 100 的整数")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sourceData == nil {
+		return nil, errors.New("虚构演示的表头固定为第 1 行，请先选择 Excel 文件")
+	}
+	b, e := synth.Inspect(a.sourceData, filepath.Base(a.sourcePath), headerRow)
+	if e != nil {
+		return nil, e
+	}
+	a.book = b
+	a.result = nil
+	a.lastExport = ""
 	return &Session{Book: b, Config: b.DefaultConfig()}, nil
 }
 
@@ -64,8 +89,10 @@ func (a *App) LoadDemo() (*Session, error) {
 	defer a.mu.Unlock()
 	a.book = b
 	a.sourcePath = ""
+	a.sourceData = nil
 	a.result = nil
-	return &Session{Book: b, Config: c}, nil
+	a.lastExport = ""
+	return &Session{Book: b, Config: c, Demo: true}, nil
 }
 
 func (a *App) Generate(c synth.Config) (*synth.Result, error) {
@@ -94,6 +121,25 @@ func (a *App) ValidateRule(c synth.Config, draft synth.Rule) string {
 		return err.Error()
 	}
 	return ""
+}
+
+type SampleResponse struct {
+	Samples []string `json:"samples"`
+	Message string   `json:"message,omitempty"`
+}
+
+// SampleRule returns example values for a draft rule, or its validation message.
+func (a *App) SampleRule(c synth.Config, draft synth.Rule) SampleResponse {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.book == nil {
+		return SampleResponse{Samples: []string{}, Message: "请先选择 Excel 或打开演示"}
+	}
+	samples, err := synth.SampleRule(a.book, c, draft)
+	if err != nil {
+		return SampleResponse{Samples: []string{}, Message: err.Error()}
+	}
+	return SampleResponse{Samples: samples}
 }
 
 type PreviewResponse struct {
@@ -145,7 +191,22 @@ func (a *App) Export(c synth.Config) (string, error) {
 	if e = atomicWrite(path, a.result.Bytes); e != nil {
 		return "", fmt.Errorf("保存失败，请检查目标文件是否已被 Excel 占用：%w", e)
 	}
+	a.lastExport = path
 	return path, nil
+}
+
+// RevealExport shows the most recently exported workbook in the file manager.
+func (a *App) RevealExport() error {
+	a.mu.Lock()
+	path := a.lastExport
+	a.mu.Unlock()
+	if path == "" {
+		return errors.New("尚未导出文件")
+	}
+	if _, e := os.Stat(path); e != nil {
+		return errors.New("导出的文件已被移动或删除")
+	}
+	return revealFile(path)
 }
 
 func (a *App) SaveConfig(c synth.Config) (string, error) {
@@ -177,7 +238,12 @@ func (a *App) SaveConfig(c synth.Config) (string, error) {
 	return path, nil
 }
 
-func (a *App) LoadConfig() (*synth.Config, error) {
+type ImportResponse struct {
+	Config    synth.Config `json:"config"`
+	Unmatched []string     `json:"unmatched"`
+}
+
+func (a *App) LoadConfig() (*ImportResponse, error) {
 	path, e := application.Get().Dialog.OpenFile().SetTitle("导入字段规则").AddFilter("规则配置", "*.json").PromptForSingleSelection()
 	if e != nil {
 		return nil, e
@@ -199,19 +265,47 @@ func (a *App) LoadConfig() (*synth.Config, error) {
 	if a.book == nil {
 		return nil, errors.New("请先打开工作簿")
 	}
-	keys := map[string]bool{}
-	for _, s := range a.book.Sheets {
-		for _, col := range s.Columns {
-			keys[col.Key] = true
-		}
-	}
-	for _, r := range c.Rules {
-		if !keys[r.Key] {
-			return nil, fmt.Errorf("当前工作簿找不到规则对应的字段 %q，请检查工作表名和列位置", r.Key)
-		}
+	response, e := matchConfig(a.book, c)
+	if e != nil {
+		return nil, e
 	}
 	a.result = nil
-	return &c, nil
+	return response, nil
+}
+
+// matchConfig keeps the rules and sheets found in the workbook and lists the rest.
+func matchConfig(b *synth.Book, c synth.Config) (*ImportResponse, error) {
+	keys := map[string]bool{}
+	sheets := map[string]bool{}
+	for _, s := range b.Sheets {
+		sheets[s.Name] = true
+		for _, col := range s.Columns {
+			keys[col.Key] = !col.Covered
+		}
+	}
+	rules := []synth.Rule{}
+	unmatched := []string{}
+	for _, r := range c.Rules {
+		if keys[r.Key] {
+			rules = append(rules, r)
+		} else {
+			unmatched = append(unmatched, "字段 "+r.Key)
+		}
+	}
+	if len(rules) == 0 && len(c.Rules) > 0 {
+		return nil, errors.New("规则文件中没有与当前工作簿匹配的字段，请检查工作表名和列位置")
+	}
+	selected := []string{}
+	for _, name := range c.Sheets {
+		if sheets[name] {
+			selected = append(selected, name)
+		} else {
+			unmatched = append(unmatched, "工作表 "+name)
+		}
+	}
+	c.Rules = rules
+	c.Sheets = selected
+	return &ImportResponse{Config: c, Unmatched: unmatched}, nil
 }
 
 func sameFile(a, b string) bool {
