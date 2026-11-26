@@ -47,6 +47,88 @@ func mustFail(t *testing.T, b *Book, c Config, contains string) {
 	}
 }
 
+func TestKeepOriginalColumnValues(t *testing.T) {
+	const sheet = "Sheet1"
+	f := excelize.NewFile()
+	defer f.Close()
+	date1904 := true
+	if err := f.SetWorkbookProps(&excelize.WorkbookPropsOptions{Date1904: &date1904}); err != nil {
+		t.Fatal(err)
+	}
+	for axis, value := range map[string]any{
+		"A1": "原值", "B1": "计算值",
+		"A2": "00123", "A3": 123.5, "A4": true,
+		"A5": time.Date(2025, 1, 2, 12, 30, 0, 0, time.UTC),
+		"A7": "=1+2",
+	} {
+		if err := f.SetCellValue(sheet, axis, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.SetCellDefault(sheet, "A3", "123.50000000000001"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetCellFormula(sheet, "B3", "A3*2"); err != nil {
+		t.Fatal(err)
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Inspect(buf.Bytes(), "preserve.xlsx", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := b.DefaultConfig()
+	c.PreserveBlanks = false
+	for i := range c.Rules {
+		c.Rules[i].Confirmed = true
+	}
+	c.Reviewed = true
+	update(&c, sheet+"!A", func(r *Rule) { r.Kind = "keep" })
+	update(&c, sheet+"!B", func(r *Rule) { r.Kind = "blank" })
+	if err := ValidateRule(b, c, Rule{Key: sheet + "!B", Kind: "keep"}); err == nil || !strings.Contains(err.Error(), "含有公式") {
+		t.Fatalf("expected a formula-column validation error, got %v", err)
+	}
+	saved, err := ConfigJSON(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := ReadConfig(bytes.NewReader(saved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported.Rules[0].Kind != "keep" || imported.Rules[0].Confirmed || imported.Reviewed || bytes.Contains(saved, []byte("00123")) {
+		t.Fatalf("unexpected saved rule or imported confirmation state: %s", saved)
+	}
+	r, err := Generate(b, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := output(t, r)
+	want := []any{"00123", "123.50000000000001", true, "2025-01-02 12:30:00", nil, "=1+2"}
+	for i, expected := range want {
+		if got := r.Preview[0].Rows[i][0]; got != expected {
+			t.Errorf("preview row %d: want %v, got %v", i+2, expected, got)
+		}
+		axis := "A" + strconv.Itoa(i+2)
+		original, err := f.GetCellValue(sheet, axis, excelize.Options{RawCellValue: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := out.GetCellValue(sheet, axis, excelize.Options{RawCellValue: true})
+		if err != nil || actual != original {
+			t.Errorf("%s: want %q, got %q (%v)", axis, original, actual, err)
+		}
+	}
+	if k, err := out.GetCellType(sheet, "A4"); err != nil || k != excelize.CellTypeBool {
+		t.Errorf("A4: expected a boolean cell, got %v (%v)", k, err)
+	}
+	if formula, err := out.GetCellFormula(sheet, "A7"); err != nil || formula != "" {
+		t.Errorf("A7: expected literal text, got formula %q (%v)", formula, err)
+	}
+}
+
 func TestDemoRelationsDatesAmountsAndFormulaCaches(t *testing.T) {
 	b, c := demoForTest(t)
 	r, e := Generate(b, c)
@@ -161,12 +243,12 @@ func TestForeignKeyErrorsAndDuplicatePrimaryKeys(t *testing.T) {
 	t.Run("orphan", func(t *testing.T) {
 		b, c := demoForTest(t)
 		b.Sheets[1].Data[0][1].Raw = "99999"
-		mustFail(t, b, c, "找不到对应主键")
+		mustFail(t, b, c, "订单!B2：找不到对应主键")
 	})
 	t.Run("duplicate", func(t *testing.T) {
 		b, c := demoForTest(t)
 		b.Sheets[0].Data[1][0] = b.Sheets[0].Data[0][0]
-		mustFail(t, b, c, "主键不唯一")
+		mustFail(t, b, c, "客户!A3：主键不唯一，与 客户!A2 重复")
 	})
 	t.Run("excluded target", func(t *testing.T) {
 		b, c := demoForTest(t)
@@ -202,7 +284,7 @@ func TestDateCycleAndNullDependencies(t *testing.T) {
 	t.Run("null date", func(t *testing.T) {
 		b, c := demoForTest(t)
 		b.Sheets[1].Data[0][5] = Cell{Kind: "blank"}
-		mustFail(t, b, c, "基准日期为空")
+		mustFail(t, b, c, "订单!G2：基准日期 订单!F2 为空")
 	})
 }
 
@@ -311,18 +393,158 @@ func TestDateDetectionAndNumericText(t *testing.T) {
 	}
 }
 
-func TestMergedDataAndInvalidInputAreRejected(t *testing.T) {
+func TestMergedRangesSurviveGeneration(t *testing.T) {
+	const name = "问题清单【旧】"
+	f := excelize.NewFile()
+	defer f.Close()
+	if err := f.SetSheetName("Sheet1", name); err != nil {
+		t.Fatal(err)
+	}
+	for axis, value := range map[string]any{
+		"A1": "问题清单", "A2": "编号", "C2": "数量", "D2": "合计",
+		"A3": "原编号", "B3": "待处理", "C4": 2,
+	} {
+		if err := f.SetCellValue(name, axis, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.SetCellFormula(name, "D3", "SUM(C3:C4)"); err != nil {
+		t.Fatal(err)
+	}
+	ranges := [][2]string{{"A1", "E1"}, {"A2", "B2"}, {"A3", "A12"}, {"B3", "C3"}, {"D3", "E12"}, {"B12", "C12"}}
+	for _, span := range ranges {
+		if err := f.MergeCell(name, span[0], span[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Inspect(buf.Bytes(), "test.xlsx", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := b.Sheets[0]
+	if s.Rows != 10 || len(s.Columns) != 5 || !s.Columns[4].Covered || s.Columns[2].Covered || s.Columns[3].FormulaCount != 1 {
+		t.Fatalf("unexpected dimensions or column metadata: %d rows, %+v", s.Rows, s.Columns)
+	}
+	c := b.DefaultConfig()
+	c.Reviewed = true
+	c.PreserveBlanks = false
+	update(&c, name+"!A", func(r *Rule) { r.Kind, r.Confirmed = "id", true })
+	update(&c, name+"!B", func(r *Rule) { r.Kind, r.Confirmed = "keep", true })
+	update(&c, name+"!C", func(r *Rule) { r.Kind, r.Confirmed, r.Min, r.Max = "number", true, 2, 2 })
+	update(&c, name+"!D", func(r *Rule) { r.Kind, r.Confirmed = "source_formula", true })
+	if err := ValidateRule(b, c, Rule{Key: name + "!E", Kind: "keep"}); err == nil {
+		t.Fatal("fully covered column accepted a rule")
+	}
+	r, err := Generate(b, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Preview[0]
+	if len(p.Rows) != 8 || len(p.Merges) != 4 || p.Merges[1].RowSpan != 8 || p.Merges[3].ColSpan != 2 || p.Merges[3].RowSpan != 8 {
+		t.Fatalf("unexpected preview layout: %+v", p)
+	}
+	if r.FormulaCount != 1 || p.Rows[0][0] == "原编号" || p.Rows[0][1] != "待处理" ||
+		p.Rows[0][2] != nil || p.Rows[0][3] != float64(2) || p.Rows[1][0] != nil || p.Rows[1][3] != nil {
+		t.Fatalf("unexpected preview values: %v", p.Rows[:2])
+	}
+	out := output(t, r)
+	merges, err := out.GetMergeCells(name, true)
+	// The title above the configured header is outside the exported area.
+	if err != nil || len(merges) != len(ranges)-1 {
+		t.Fatalf("unexpected exported merges: %v (%v)", merges, err)
+	}
+	for i, m := range merges {
+		if got := [2]string{m.GetStartAxis(), m.GetEndAxis()}; got != ranges[i+1] {
+			t.Errorf("merge %d: got %v, want %v", i, got, ranges[i+1])
+		}
+	}
+	if value, err := out.GetCellValue(name, "D3"); err != nil || value != "2" {
+		t.Errorf("formula cache: got %q (%v)", value, err)
+	}
+	if formula, err := out.GetCellFormula(name, "D3"); err != nil || formula != "SUM(C3:C4)" {
+		t.Errorf("formula: got %q (%v)", formula, err)
+	}
+	for _, m := range merges {
+		if err := out.UnmergeCell(name, m.GetStartAxis(), m.GetEndAxis()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, axis := range []string{"B2", "A4", "C3", "D4", "E12", "C12"} {
+		if got, err := out.GetCellValue(name, axis); err != nil || got != "" {
+			t.Errorf("%s should be physically empty, got %q (%v)", axis, got, err)
+		}
+	}
+}
+
+func TestMergeAcrossHeaderAndInvalidInputAreRejected(t *testing.T) {
 	f := excelize.NewFile()
 	defer f.Close()
 	_ = f.SetCellStr("Sheet1", "A1", "字段")
-	_ = f.SetCellStr("Sheet1", "A2", "演示")
-	_ = f.MergeCell("Sheet1", "A2", "B2")
+	_ = f.MergeCell("Sheet1", "A1", "B2")
 	buf, _ := f.WriteToBuffer()
-	if _, e := Inspect(buf.Bytes(), "test.xlsx", 1); e == nil {
-		t.Fatal("merged data accepted")
+	if _, e := Inspect(buf.Bytes(), "test.xlsx", 1); e == nil || !strings.Contains(e.Error(), "A1:B2 跨过第 1 行表头") {
+		t.Fatalf("expected merge coordinates and header row, got %v", e)
 	}
 	if _, e := Inspect([]byte("invalid"), "test.xlsx", 1); e == nil {
 		t.Fatal("invalid ZIP accepted")
+	}
+}
+
+func TestHeaderFormulaReportsSourceCell(t *testing.T) {
+	for _, tc := range []struct {
+		axis  string
+		merge bool
+		want  string
+	}{
+		{"D3", false, "备忘录!D3 的表头含公式"},
+		{"D2", true, "备忘录!D2 含公式，其合并区域覆盖了第 3 行表头"},
+	} {
+		t.Run(tc.axis, func(t *testing.T) {
+			f := excelize.NewFile()
+			defer f.Close()
+			const name = "备忘录"
+			if err := f.SetSheetName("Sheet1", name); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.SetCellFormula(name, tc.axis, `="备注"`); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.SetCellStr(name, "A3", "普通字段"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.merge {
+				if err := f.MergeCell(name, tc.axis, "D3"); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.MergeCell(name, "D4", "E4"); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := f.SetCellStr(name, "D4", "演示值"); err != nil {
+				t.Fatal(err)
+			}
+			buf, err := f.WriteToBuffer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Inspect(buf.Bytes(), "test.xlsx", 3); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestRuleValidationReportsColumnAndSourceFormulaCell(t *testing.T) {
+	b, c := demoForTest(t)
+	b.Sheets[1].Data[3][4].Formula = `"自定义文本"`
+	update(&c, "订单!E", func(r *Rule) { r.Kind = "source_formula" })
+	mustFail(t, b, c, "订单!E5：原公式含文本常量")
+	draft := Rule{Key: "订单!H", Kind: "enum", ValueType: "bool", Values: []string{"true", "invalid"}}
+	if err := ValidateRule(b, c, draft); err == nil || !strings.Contains(err.Error(), "订单!H 列「订单状态」：枚举取值第 2 项无效") {
+		t.Fatalf("expected enum column and item location, got %v", err)
 	}
 }
 

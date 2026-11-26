@@ -21,10 +21,11 @@ import (
 )
 
 type PreviewSheet struct {
-	Name      string   `json:"name"`
-	Headers   []string `json:"headers"`
-	Rows      [][]any  `json:"rows"`
-	TotalRows int      `json:"totalRows"`
+	Name      string       `json:"name"`
+	Headers   []string     `json:"headers"`
+	Rows      [][]any      `json:"rows"`
+	TotalRows int          `json:"totalRows"`
+	Merges    []MergeRange `json:"merges,omitempty"`
 }
 type Result struct {
 	Preview       []PreviewSheet `json:"preview"`
@@ -36,10 +37,24 @@ type Result struct {
 	Bytes         []byte         `json:"-"`
 	Config        Config         `json:"-"`
 }
+
+// FieldError identifies the field responsible for a generation failure.
+type FieldError struct {
+	Key string
+	Err error
+}
+
+func (e *FieldError) Error() string { return e.Err.Error() }
+func (e *FieldError) Unwrap() error { return e.Err }
+
 type location struct {
 	sheet    string
 	row, col int
 }
+
+// originalNumber keeps the numeric payload without Excelize's float rounding.
+type originalNumber string
+
 type generator struct {
 	book      *Book
 	cfg       Config
@@ -60,49 +75,40 @@ func Generate(b *Book, c Config) (*Result, error) {
 		return nil, errors.New("请先确认表名、列名、行数、空值位置及业务规则可以交付")
 	}
 	if c.Version != 1 {
-		return nil, errors.New("配置版本不兼容")
+		return nil, fmt.Errorf("配置字段 version 的值 %d 不受支持", c.Version)
 	}
-	g := &generator{book: b, cfg: c, out: excelize.NewFile(), rules: map[string]Rule{}, cols: map[string]Column{}, sheets: map[string]*Sheet{}, values: map[location]any{}, states: map[location]int{}, ids: map[string]map[string]any{}, formulas: map[location]string{}}
+	g, chosen, err := ruleValidator(b, c)
+	if err != nil {
+		return nil, err
+	}
+	g.out = excelize.NewFile()
 	defer g.out.Close()
-	chosen := map[string]bool{}
-	for _, n := range c.Sheets {
-		if chosen[n] {
-			return nil, errors.New("工作表选择重复")
-		}
-		chosen[n] = true
-	}
-	for i := range b.Sheets {
-		s := &b.Sheets[i]
-		if chosen[s.Name] {
-			g.sheets[s.Name] = s
-			for _, col := range s.Columns {
-				g.cols[col.Key] = col
-			}
-		}
-	}
-	if len(g.sheets) == 0 || len(g.sheets) != len(chosen) {
-		return nil, errors.New("请选择有效的工作表")
-	}
-	for _, r := range c.Rules {
-		if _, ok := g.cols[r.Key]; ok {
-			if _, exists := g.rules[r.Key]; exists {
-				return nil, errors.New("字段规则重复")
-			}
-			g.rules[r.Key] = r
-		}
-	}
+	g.values = map[location]any{}
+	g.states = map[location]int{}
+	g.ids = map[string]map[string]any{}
+	g.formulas = map[location]string{}
+	keepDateSystem := false
 	for _, s := range b.Sheets {
 		if g.sheets[s.Name] == nil {
 			continue
 		}
 		for _, col := range s.Columns {
+			if col.Covered {
+				continue
+			}
 			r, ok := g.rules[col.Key]
 			if !ok || !r.Confirmed || r.Kind == "pending" {
-				return nil, fmt.Errorf("请配置并确认 %s · %s（%s列）", s.Name, col.Name, col.Letter)
+				return nil, columnError(col, errors.New("请配置并确认字段规则"))
 			}
 			if err := g.validate(col, r); err != nil {
-				return nil, fmt.Errorf("%s · %s：%w", s.Name, col.Name, err)
+				return nil, err
 			}
+			keepDateSystem = keepDateSystem || (r.Kind == "keep" && (col.Type == "date" || col.Type == "mixed"))
+		}
+	}
+	if keepDateSystem && b.date1904 {
+		if err := g.out.SetWorkbookProps(&excelize.WorkbookPropsOptions{Date1904: &b.date1904}); err != nil {
+			return nil, err
 		}
 	}
 	// A fresh workbook removes all non-allowlisted source objects and metadata.
@@ -138,6 +144,9 @@ func Generate(b *Book, c Config) (*Result, error) {
 			continue
 		}
 		for _, col := range s.Columns {
+			if len(s.headerCovered) > col.Index && s.headerCovered[col.Index] {
+				continue
+			}
 			axis, _ := excelize.CoordinatesToCellName(col.Index+1, b.HeaderRow)
 			if e := g.out.SetCellStr(s.Name, axis, col.Name); e != nil {
 				return nil, e
@@ -168,6 +177,10 @@ func Generate(b *Book, c Config) (*Result, error) {
 			if e := g.out.SetCellFormula(loc.sheet, axis, f); e != nil {
 				return nil, e
 			}
+		} else if raw, ok := v.(originalNumber); ok {
+			if e := g.out.SetCellDefault(loc.sheet, axis, string(raw)); e != nil {
+				return nil, e
+			}
 		} else if e := g.out.SetCellValue(loc.sheet, axis, v); e != nil {
 			return nil, e
 		}
@@ -192,7 +205,7 @@ func Generate(b *Book, c Config) (*Result, error) {
 		axis, _ := excelize.CoordinatesToCellName(loc.col+1, loc.row+b.HeaderRow+1)
 		value, e := g.out.CalcCellValue(loc.sheet, axis, excelize.Options{RawCellValue: true, MaxCalcIterations: 1000})
 		if e != nil || strings.HasPrefix(value, "#") {
-			return nil, fmt.Errorf("%s!%s 公式无法通过校验，请检查引用、循环或不支持的函数", loc.sheet, axis)
+			return nil, g.fieldError(loc, errors.New("公式无法通过校验，请检查引用、循环或不支持的函数"))
 		}
 		if caches[loc.sheet] == nil {
 			caches[loc.sheet] = map[string]string{}
@@ -201,7 +214,7 @@ func Generate(b *Book, c Config) (*Result, error) {
 		var typed any = value
 		if n, e := strconv.ParseFloat(value, 64); e == nil {
 			if math.IsInf(n, 0) || math.IsNaN(n) {
-				return nil, errors.New("公式结果超出有效范围")
+				return nil, g.fieldError(loc, errors.New("公式结果超出有效范围"))
 			}
 			typed = n
 		} else if value == "TRUE" {
@@ -230,16 +243,40 @@ func Generate(b *Book, c Config) (*Result, error) {
 		if e := g.style(s); e != nil {
 			return nil, e
 		}
+		// Add merges after calculation so covered coordinates stay blank in formulas.
 		p := PreviewSheet{Name: s.Name, TotalRows: s.Rows, Headers: []string{}, Rows: [][]any{}}
+		previewRows := min(s.Rows, 8)
+		for _, m := range s.Merges {
+			start, _ := excelize.CoordinatesToCellName(m.Column+1, b.HeaderRow+1+m.Row)
+			end, _ := excelize.CoordinatesToCellName(m.Column+m.ColSpan, b.HeaderRow+m.Row+m.RowSpan)
+			if err := g.out.MergeCell(s.Name, start, end); err != nil {
+				return nil, fmt.Errorf("工作表 %s 无法恢复合并区域 %s:%s：%w", s.Name, start, end, err)
+			}
+			if m.Row < previewRows {
+				m.RowSpan = min(m.RowSpan, previewRows-m.Row)
+				p.Merges = append(p.Merges, m)
+			}
+		}
 		for _, col := range s.Columns {
 			p.Headers = append(p.Headers, col.Name)
 		}
-		for i := 0; i < s.Rows && i < 8; i++ {
+		for i := 0; i < previewRows; i++ {
 			row := []any{}
 			for j := range s.Columns {
 				v := g.values[location{s.Name, i, j}]
-				if t, ok := v.(time.Time); ok {
+				switch t := v.(type) {
+				case time.Time:
 					v = t.Format("2006-01-02 15:04:05")
+				case originalNumber:
+					v = string(t)
+					if s.Data[i][j].Kind == "date" {
+						serial, _ := strconv.ParseFloat(string(t), 64)
+						if serial <= 2958465 {
+							if date, err := excelize.ExcelDateToTime(serial, b.date1904); err == nil {
+								v = date.Format("2006-01-02 15:04:05")
+							}
+						}
+					}
 				}
 				row = append(row, v)
 			}
@@ -270,12 +307,118 @@ func firstSelected(b *Book, c map[string]bool) int {
 	return -1
 }
 
+// ValidateRule checks a draft using the same rule validation as Generate.
+// Unselected sheets may still be configured for later use.
+func ValidateRule(b *Book, c Config, draft Rule) error {
+	selected := append([]string(nil), c.Sheets...)
+	for _, sheet := range b.Sheets {
+		for _, col := range sheet.Columns {
+			if col.Key != draft.Key {
+				continue
+			}
+			included := false
+			for _, name := range selected {
+				included = included || name == sheet.Name
+			}
+			if !included {
+				selected = append(selected, sheet.Name)
+			}
+			c.Sheets = selected
+			g, _, err := ruleValidator(b, c)
+			if err != nil {
+				return err
+			}
+			return g.validate(col, draft)
+		}
+	}
+	return fmt.Errorf("字段 %q 不属于当前工作簿", draft.Key)
+}
+
+func ruleValidator(b *Book, c Config) (*generator, map[string]bool, error) {
+	g := &generator{book: b, cfg: c, rules: map[string]Rule{}, cols: map[string]Column{}, sheets: map[string]*Sheet{}}
+	chosen := map[string]bool{}
+	for _, n := range c.Sheets {
+		if chosen[n] {
+			return nil, nil, fmt.Errorf("工作表 %q 选择重复", n)
+		}
+		chosen[n] = true
+	}
+	for i := range b.Sheets {
+		s := &b.Sheets[i]
+		if chosen[s.Name] {
+			g.sheets[s.Name] = s
+			for _, col := range s.Columns {
+				if !col.Covered {
+					g.cols[col.Key] = col
+				}
+			}
+		}
+	}
+	if len(chosen) == 0 {
+		return nil, nil, errors.New("请选择有效的工作表")
+	}
+	for _, name := range c.Sheets {
+		if g.sheets[name] == nil {
+			return nil, nil, fmt.Errorf("当前工作簿中没有选中的工作表 %q", name)
+		}
+	}
+	for _, r := range c.Rules {
+		if col, ok := g.cols[r.Key]; ok {
+			if _, exists := g.rules[r.Key]; exists {
+				return nil, nil, columnError(col, errors.New("字段规则重复"))
+			}
+			g.rules[r.Key] = r
+		}
+	}
+	return g, chosen, nil
+}
+
 func (g *generator) validate(c Column, r Rule) error {
+	err := g.validateRule(c, r)
+	var located *FieldError
+	if err == nil || errors.As(err, &located) {
+		return err
+	}
+	return columnError(c, err)
+}
+
+func columnError(c Column, err error) *FieldError {
+	return &FieldError{Key: c.Key, Err: fmt.Errorf("%s!%s 列「%s」：%w", c.Sheet, c.Letter, c.Name, err)}
+}
+
+func (g *generator) firstFormulaError(c Column, err error) error {
+	for i, row := range g.sheets[c.Sheet].Data {
+		if row[c.Index].Formula != "" {
+			return g.fieldError(location{c.Sheet, i, c.Index}, err)
+		}
+	}
+	return err
+}
+
+func (g *generator) validateRule(c Column, r Rule) error {
+	if c.Covered {
+		return errors.New("该列的数据单元格均被合并区域覆盖，无需配置字段规则")
+	}
 	switch r.Kind {
+	case "pending":
+		return errors.New("请先选择替换方式")
 	case "text", "name", "address", "phone", "email", "bool", "blank", "typed":
+	case "keep":
+		if c.FormulaCount > 0 {
+			return g.firstFormulaError(c, errors.New("该列含有公式，请选择自定义计算公式或保留并重算原公式"))
+		}
 	case "number":
-		if math.IsNaN(r.Min) || math.IsNaN(r.Max) || math.IsInf(r.Min, 0) || math.IsInf(r.Max, 0) || r.Min > r.Max || math.Abs(r.Min) > 1e12 || math.Abs(r.Max) > 1e12 || r.Decimals < 0 || r.Decimals > 6 {
-			return errors.New("数值范围或小数位无效（最多 6 位，绝对值不超过 10^12）")
+		if math.IsNaN(r.Min) || math.Abs(r.Min) > 1e12 {
+			return errors.New("最小值必须是绝对值不超过 10^12 的数值")
+		}
+		if math.IsNaN(r.Max) || math.Abs(r.Max) > 1e12 {
+			return errors.New("最大值必须是绝对值不超过 10^12 的数值")
+		}
+		if r.Min > r.Max {
+			return errors.New("最小值不能大于最大值")
+		}
+		if r.Decimals < 0 || r.Decimals > 6 {
+			return errors.New("小数位必须在 0 到 6 之间")
 		}
 		factor := math.Pow10(r.Decimals)
 		if math.Ceil(r.Min*factor) > math.Floor(r.Max*factor) {
@@ -285,17 +428,17 @@ func (g *generator) validate(c Column, r Rule) error {
 		if len(r.Values) == 0 {
 			return errors.New("请手动填写枚举取值，每行一个")
 		}
-		for _, v := range r.Values {
+		for i, v := range r.Values {
 			if v == "" {
-				return errors.New("枚举取值不能为空")
+				return fmt.Errorf("枚举取值第 %d 项不能为空", i+1)
 			}
 			if _, e := enumValue(v, r.ValueType); e != nil {
-				return e
+				return fmt.Errorf("枚举取值第 %d 项无效：%w", i+1, e)
 			}
 		}
 	case "id":
 		if c.FormulaCount > 0 {
-			return errors.New("主键不能来自原公式，请改为普通值后导入")
+			return g.firstFormulaError(c, errors.New("主键不能来自原公式，请改为普通值后导入"))
 		}
 	case "foreign":
 		t, ok := g.cols[r.Reference]
@@ -306,7 +449,7 @@ func (g *generator) validate(c Column, r Rule) error {
 			return errors.New("关联目标不能是自己")
 		}
 		if c.FormulaCount > 0 {
-			return errors.New("关联字段不能来自原公式")
+			return g.firstFormulaError(c, errors.New("关联字段不能来自原公式"))
 		}
 	case "date":
 		a, e := time.Parse("2006-01-02", r.Start)
@@ -343,7 +486,7 @@ func (g *generator) validate(c Column, r Rule) error {
 		for i, row := range g.sheets[c.Sheet].Data {
 			if row[c.Index].Formula != "" {
 				if _, e := g.formula(c.Sheet, i, row[c.Index].Formula, false); e != nil {
-					return e
+					return g.fieldError(location{c.Sheet, i, c.Index}, e)
 				}
 			}
 		}
@@ -386,11 +529,16 @@ func nonce() string {
 func (g *generator) buildIDs(s Sheet, c Column, r Rule) error {
 	m := map[string]any{}
 	g.ids[c.Key] = m
-	all := map[string]bool{}
-	for _, row := range s.Data {
+	sourceRows := map[string]int{}
+	for i, row := range s.Data {
 		v := row[c.Index]
 		if v.Kind != "blank" {
-			all[canonical(v)] = true
+			key := canonical(v)
+			if first := sourceRows[key]; first != 0 {
+				firstAxis := c.Letter + strconv.Itoa(g.book.HeaderRow+first)
+				return g.fieldError(location{s.Name, i, c.Index}, fmt.Errorf("主键不唯一，与 %s!%s 重复，请改用其他主键或一致替换规则", s.Name, firstAxis))
+			}
+			sourceRows[key] = i + 1
 		}
 	}
 	prefix := r.Prefix
@@ -405,19 +553,16 @@ func (g *generator) buildIDs(s Sheet, c Column, r Rule) error {
 			continue
 		}
 		k := canonical(v)
-		if _, ok := m[k]; ok {
-			return fmt.Errorf("%s · %s 主键不唯一（第 %d 行），请改用其他主键或一致替换规则", s.Name, c.Name, i+g.book.HeaderRow+1)
-		}
 		var value any
 		if r.NumericID {
-			for all["n:"+strconv.FormatInt(start, 10)] {
+			for sourceRows["n:"+strconv.FormatInt(start, 10)] != 0 {
 				start++
 			}
 			value = start
 			start++
 		} else {
 			value = fmt.Sprintf("%s%06d", prefix, i+1)
-			for all["s:"+value.(string)] {
+			for sourceRows["s:"+value.(string)] != 0 {
 				value = prefix + nonce()
 			}
 		}
@@ -426,12 +571,27 @@ func (g *generator) buildIDs(s Sheet, c Column, r Rule) error {
 	return nil
 }
 
+func (g *generator) fieldError(loc location, err error) error {
+	col := g.sheets[loc.sheet].Columns[loc.col]
+	axis := col.Letter + strconv.Itoa(g.book.HeaderRow+loc.row+1)
+	return &FieldError{Key: col.Key, Err: fmt.Errorf("%s!%s：%w", loc.sheet, axis, err)}
+}
+
 func (g *generator) value(loc location) (any, error) {
+	value, err := g.generateValue(loc)
+	var fieldError *FieldError
+	if err != nil && !errors.As(err, &fieldError) {
+		err = g.fieldError(loc, err)
+	}
+	return value, err
+}
+
+func (g *generator) generateValue(loc location) (any, error) {
 	if g.states[loc] == 2 {
 		return g.values[loc], nil
 	}
 	if g.states[loc] == 1 {
-		return nil, fmt.Errorf("%s 第 %d 行存在循环依赖", loc.sheet, loc.row+g.book.HeaderRow+1)
+		return nil, errors.New("存在循环依赖")
 	}
 	g.states[loc] = 1
 	s := g.sheets[loc.sheet]
@@ -440,7 +600,7 @@ func (g *generator) value(loc location) (any, error) {
 	src := s.Data[loc.row][loc.col]
 	var v any
 	var e error
-	if src.Kind == "blank" && g.cfg.PreserveBlanks {
+	if src.Covered || (src.Kind == "blank" && (g.cfg.PreserveBlanks || rule.Kind == "keep")) {
 		g.states[loc] = 2
 		g.values[loc] = nil
 		return nil, nil
@@ -465,6 +625,8 @@ func (g *generator) value(loc location) (any, error) {
 		v = randomInt(2) == 1
 	case "blank":
 		v = nil
+	case "keep":
+		v, e = originalValue(src)
 	case "typed":
 		switch src.Kind {
 		case "number":
@@ -499,12 +661,12 @@ func (g *generator) value(loc location) (any, error) {
 		}
 	case "foreign":
 		if src.Kind == "blank" {
-			return nil, fmt.Errorf("%s · %s 第 %d 行的关联字段为空，请保留空值或补全原数据", s.Name, col.Name, i+g.book.HeaderRow)
+			return nil, errors.New("关联字段为空，请保留空值或补全原数据")
 		}
 		var ok bool
 		v, ok = g.ids[rule.Reference][canonical(src)]
 		if !ok {
-			return nil, fmt.Errorf("%s · %s 第 %d 行找不到对应主键，请检查字段类型、目标和原始关联", s.Name, col.Name, i+g.book.HeaderRow)
+			return nil, errors.New("找不到对应主键，请检查字段类型、目标和原始关联")
 		}
 		g.relations++
 	case "date":
@@ -519,7 +681,8 @@ func (g *generator) value(loc location) (any, error) {
 		}
 		t, ok := base.(time.Time)
 		if !ok {
-			return nil, fmt.Errorf("%s · %s 第 %d 行的基准日期为空或不是日期", s.Name, col.Name, i+g.book.HeaderRow)
+			axis := ref.Letter + strconv.Itoa(i+g.book.HeaderRow)
+			return nil, fmt.Errorf("基准日期 %s!%s 为空或不是日期", ref.Sheet, axis)
 		}
 		days := int(rule.Min) + int(randomInt(int64(rule.Max-rule.Min)+1))
 		v = t.AddDate(0, 0, days)
@@ -553,12 +716,37 @@ func (g *generator) value(loc location) (any, error) {
 		e = errors.New("替换规则未配置")
 	}
 	if e != nil {
-		return nil, fmt.Errorf("%s · %s：%w", s.Name, col.Name, e)
+		return nil, e
 	}
 	g.values[loc] = v
 	g.states[loc] = 2
 	g.count++
 	return v, nil
+}
+
+func originalValue(src Cell) (any, error) {
+	switch src.Kind {
+	case "number":
+		return originalNumber(src.Raw), nil
+	case "bool":
+		value, err := strconv.ParseBool(src.Raw)
+		if err != nil {
+			return nil, errors.New("原布尔值无效")
+		}
+		return value, nil
+	case "date":
+		if serial, err := strconv.ParseFloat(src.Raw, 64); err == nil && !math.IsNaN(serial) && !math.IsInf(serial, 0) {
+			return originalNumber(src.Raw), nil
+		}
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05Z", "20060102T150405Z", "20060102T150405", time.DateOnly} {
+			if value, err := time.Parse(layout, src.Raw); err == nil {
+				return value, nil
+			}
+		}
+		return nil, errors.New("原日期值无法读取")
+	default:
+		return src.Raw, nil
+	}
 }
 
 var placeholder = regexp.MustCompile(`\{([A-Za-z]{1,3})\}`)
@@ -572,17 +760,17 @@ func (g *generator) formula(sheet string, row int, formula string, custom bool) 
 		return "", errors.New("公式超过 4096 字符")
 	}
 	if custom {
-		var invalid bool
+		var invalidColumn string
 		f = placeholder.ReplaceAllStringFunc(f, func(m string) string {
 			letter := strings.ToUpper(strings.Trim(m, "{}"))
 			n, e := excelize.ColumnNameToNumber(letter)
 			if e != nil || n > len(g.sheets[sheet].Columns) {
-				invalid = true
+				invalidColumn = letter
 			}
 			return fmt.Sprintf("%s%d", letter, row+g.book.HeaderRow+1)
 		})
-		if invalid {
-			return "", errors.New("公式中的列字母不存在")
+		if invalidColumn != "" {
+			return "", fmt.Errorf("公式中的 %s 列不存在", invalidColumn)
 		}
 	} else if strings.Contains(f, `"`) {
 		return "", errors.New("原公式含文本常量，请改用自定义公式重新填写可交付的常量")
@@ -622,7 +810,7 @@ func (g *generator) formula(sheet string, row int, formula string, custom bool) 
 			sn = m[2]
 		}
 		if g.sheets[sn] == nil {
-			return "", errors.New("公式引用了未选中的工作表")
+			return "", fmt.Errorf("公式引用了未选中的工作表 %q", sn)
 		}
 	}
 	if strings.ContainsAny(plain, "@#") {
@@ -660,20 +848,37 @@ func (g *generator) style(s Sheet) error {
 			format = "yyyy-mm-dd"
 		case "id", "foreign":
 			format = "General"
-		case "formula", "source_formula", "typed", "bool":
+		case "formula", "source_formula", "typed", "bool", "keep":
 			format = "General"
 		case "enum":
 			if r.ValueType == "number" || r.ValueType == "bool" {
 				format = "General"
 			}
 		}
-		style, e := g.out.NewStyle(&excelize.Style{CustomNumFmt: &format, Font: &excelize.Font{Family: "Microsoft YaHei", Size: 10}, Alignment: &excelize.Alignment{Vertical: "center"}})
+		cellStyle := excelize.Style{CustomNumFmt: &format, Font: &excelize.Font{Family: "Microsoft YaHei", Size: 10}, Alignment: &excelize.Alignment{Vertical: "center"}}
+		style, e := g.out.NewStyle(&cellStyle)
 		if e != nil {
 			return e
 		}
 		if s.Rows > 0 {
 			if e = g.out.SetCellStyle(s.Name, fmt.Sprintf("%s%d", col.Letter, h+1), fmt.Sprintf("%s%d", col.Letter, h+s.Rows), style); e != nil {
 				return e
+			}
+		}
+		if r.Kind == "keep" && (col.Type == "date" || col.Type == "mixed") {
+			dateFormat := "yyyy-mm-dd hh:mm:ss"
+			cellStyle.CustomNumFmt = &dateFormat
+			dateStyle, err := g.out.NewStyle(&cellStyle)
+			if err != nil {
+				return err
+			}
+			for i, row := range s.Data {
+				if row[col.Index].Kind == "date" {
+					axis, _ := excelize.CoordinatesToCellName(col.Index+1, h+i+1)
+					if err := g.out.SetCellStyle(s.Name, axis, axis, dateStyle); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		width := 20.0
