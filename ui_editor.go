@@ -17,6 +17,9 @@ import (
 type draft struct {
 	kind, prefix, reference, valueType, values, expression *ui.Signal[string]
 	min, max, decimals                                     *ui.Signal[float64]
+	// minText and maxText are the bounds of a random number as typed: the
+	// rule takes them only once they read as numbers.
+	minText, maxText *ui.Signal[string]
 	numericID                                              *ui.Signal[bool]
 	start, end                                             *ui.Signal[time.Time]
 	// err is the last validation message of the draft.
@@ -39,6 +42,7 @@ func newDraft() *draft {
 		kind: ui.NewSignal("pending"), prefix: ui.NewSignal(""), reference: ui.NewSignal(""),
 		valueType: ui.NewSignal("text"), values: ui.NewSignal(""), expression: ui.NewSignal(""),
 		min: ui.NewSignal(0.0), max: ui.NewSignal(0.0), decimals: ui.NewSignal(0.0),
+		minText: ui.NewSignal(""), maxText: ui.NewSignal(""),
 		numericID: ui.NewSignal(false),
 		start:     ui.NewSignal(time.Time{}), end: ui.NewSignal(time.Time{}),
 		err:     ui.NewSignal(""),
@@ -83,6 +87,8 @@ func (m *Model) resetDraft() {
 	d.expression.Set(r.Expression)
 	d.min.Set(r.Min)
 	d.max.Set(r.Max)
+	d.minText.Set(formatNumber(r.Min))
+	d.maxText.Set(formatNumber(r.Max))
 	d.decimals.Set(float64(r.Decimals))
 	d.numericID.Set(r.NumericID)
 	d.start.Set(parseDate(r.Start))
@@ -108,7 +114,13 @@ func (m *Model) draftRule() synth.Rule {
 	case "text":
 		r.Prefix = d.prefix.Get()
 	case "number":
-		r.Min, r.Max, r.Decimals = d.min.Get(), d.max.Get(), int(d.decimals.Get())
+		if v, err := parseNumber(d.minText.Get()); err == nil {
+			r.Min = v
+		}
+		if v, err := parseNumber(d.maxText.Get()); err == nil {
+			r.Max = v
+		}
+		r.Decimals = int(d.decimals.Get())
 	case "id":
 		r.Prefix, r.NumericID = d.prefix.Get(), d.numericID.Get()
 	case "foreign":
@@ -142,6 +154,10 @@ func (m *Model) scheduleSamples() {
 	col, ok := m.column(m.key.Peek())
 	if !ok || col.Covered {
 		d.samples.Set(samples{})
+		return
+	}
+	if msg := m.draft.numberError(); msg != "" {
+		d.samples.Set(samples{text: msg, failed: true})
 		return
 	}
 	rule := m.draftRule()
@@ -392,26 +408,36 @@ func field(label string, fn func()) {
 	fn()
 }
 
-// floatField edits a number typed freely, as an input of any step.
-func floatField(label string, v *ui.Signal[float64]) {
-	format := func(x float64) string { return strconv.FormatFloat(x, 'f', -1, 64) }
-	text := ui.NewSignal(format(v.Peek()))
-	parse := func(t string) (float64, error) { return strconv.ParseFloat(strings.TrimSpace(t), 64) }
-	ui.Watch(v.Get, func(x, _ float64) {
-		if f, err := parse(text.Peek()); err != nil || f != x {
-			text.Set(format(x))
-		}
-	})
-	ui.Watch(text.Get, func(t, _ string) {
-		if f, err := parse(t); err == nil {
-			v.Set(f)
-		}
-	})
+// floatField edits a number typed freely, as an input of any step. The
+// draft holds the text, so a number that does not read keeps the rule
+// from being applied (draft.numberError).
+func floatField(label string, text *ui.Signal[string]) {
 	ui.Column().Style(grow).Children(func() {
 		ui.Text(label).Style(fieldLabel)
 		ui.TextInput(text).Keyboard(ui.KeyboardDecimal).Label(label).Style(s.Width(s.Fill), s.FontSize(12))
-		ui.Text("请输入数字").Style(tiny, errText).Hidden(func() bool { _, err := parse(text.Get()); return err == nil })
+		ui.Text("请输入数字").Style(tiny, errText).Hidden(func() bool { _, err := parseNumber(text.Get()); return err == nil })
 	})
+}
+
+func formatNumber(x float64) string { return strconv.FormatFloat(x, 'f', -1, 64) }
+
+func parseNumber(t string) (float64, error) { return strconv.ParseFloat(strings.TrimSpace(t), 64) }
+
+// numberError says which typed bound of a random number does not read as
+// a number, or is empty when they all do or the kind has none.
+func (d *draft) numberError() string {
+	if d.kind.Get() != "number" {
+		return ""
+	}
+	for _, b := range []struct {
+		label string
+		text  *ui.Signal[string]
+	}{{"最小值", d.minText}, {"最大值", d.maxText}} {
+		if _, err := parseNumber(b.text.Get()); err != nil {
+			return b.label + "请输入数字。"
+		}
+	}
+	return ""
 }
 
 func intField(label string, v *ui.Signal[float64], lo, hi float64) {
@@ -434,8 +460,8 @@ func (m *Model) ruleOptions(col synth.Column, kind string) {
 		hintText("按“前缀_列字母_行号”生成，原文字不复制。").Style(s.Margin(9, 0, 0, 0))
 	case "number":
 		ui.Row().Style(s.Gap(10), s.Align(s.Start)).Children(func() {
-			floatField("最小值", d.min)
-			floatField("最大值", d.max)
+			floatField("最小值", d.minText)
+			floatField("最大值", d.maxText)
 		})
 		intField("小数位", d.decimals, 0, 6)
 	case "id":

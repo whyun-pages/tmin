@@ -76,7 +76,7 @@ func (m *Model) watchState() {
 		return fmt.Sprintf("%p\x00%s\x00%s", b, m.key.Get(), ruleJSON(m.ruleFor(m.key.Get()), true))
 	}, func(_, _ string) { m.resetDraft() })
 	// The examples follow the draft; a changed draft clears its last error.
-	ui.Watch(func() string { return m.key.Get() + "\x00" + ruleJSON(m.draftRule(), false) }, func(_, prev string) {
+	ui.Watch(func() string { return m.key.Get() + "\x00" + m.draft.numberError() + "\x00" + ruleJSON(m.draftRule(), false) }, func(_, prev string) {
 		if prev != "" {
 			m.draft.err.Set("")
 		}

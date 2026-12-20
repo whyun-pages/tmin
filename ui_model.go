@@ -150,6 +150,10 @@ func newModel(app *App, sys system) *Model {
 		if !ok || col.Covered {
 			return false
 		}
+		// A bound that does not read is a change not yet usable.
+		if m.draft.numberError() != "" {
+			return true
+		}
 		return ruleJSON(m.draftRule(), false) != ruleJSON(m.ruleFor(col.Key), false)
 	})
 	return m
@@ -844,41 +848,71 @@ func (m *Model) confirmSuggested(sheets []string, scope string) {
 	})
 }
 
-// batchUpdate sets the rules of the picked fields, keeping those that fail picked.
+// batchUpdate sets the rules of the picked fields, keeping those that fail
+// picked. The checks run off the UI thread, on a copy of the configuration
+// that takes each rule as it passes, as one change: a wide workbook with
+// thousands of fields picked keeps the window responsive.
 func (m *Model) batchUpdate(makeRule func(synth.Rule) synth.Rule, done func(n int) string) {
 	m.guardDirty(func() {
-		var failures []string
-		count := 0
+		var cols []synth.Column
 		for _, col := range m.columns() {
-			if col.Covered || !m.picked.PeekHas(col.Key) {
-				continue
+			if !col.Covered && m.picked.PeekHas(col.Key) {
+				cols = append(cols, col)
 			}
-			rule := makeRule(m.ruleFor(col.Key))
-			message := ""
-			if rule.Kind == "pending" {
-				message = columnLabel(col) + "：请先选择替换方式"
-			} else {
-				message = m.app.ValidateRule(m.config.Peek(), rule)
-			}
-			if message != "" {
-				failures = append(failures, message)
-				continue
-			}
-			m.setRule(rule)
-			m.picked.Delete(col.Key)
-			if m.issue.Peek().Key == col.Key {
-				m.issue.Set(fieldIssue{})
-			}
-			count++
 		}
-		extra := ""
-		if len(failures) > 0 {
-			extra = fmt.Sprintf(" %d 个字段未通过检查，仍保持选中。", len(failures))
+		c := m.config.Peek()
+		c.Rules = slices.Clone(c.Rules)
+		type outcome struct {
+			config   synth.Config
+			applied  []string
+			failures []string
 		}
-		m.refreshRules(done(count) + extra)
-		if len(failures) > 0 {
-			m.showError(strings.Join(failures, "\n"))
-		}
+		background(m, "正在检查所选字段…", func() (outcome, error) {
+			at := make(map[string]int, len(c.Rules))
+			for i, r := range c.Rules {
+				at[r.Key] = i
+			}
+			var out outcome
+			for _, col := range cols {
+				i, ok := at[col.Key]
+				if !ok {
+					continue
+				}
+				rule := makeRule(c.Rules[i])
+				message := ""
+				if rule.Kind == "pending" {
+					message = columnLabel(col) + "：请先选择替换方式"
+				} else {
+					message = m.app.ValidateRule(c, rule)
+				}
+				if message != "" {
+					out.failures = append(out.failures, message)
+					continue
+				}
+				c.Rules[i] = rule
+				out.applied = append(out.applied, col.Key)
+			}
+			out.config = c
+			return out, nil
+		}, func(out outcome) {
+			if len(out.applied) > 0 {
+				m.config.Set(out.config)
+			}
+			for _, k := range out.applied {
+				m.picked.Delete(k)
+				if m.issue.Peek().Key == k {
+					m.issue.Set(fieldIssue{})
+				}
+			}
+			extra := ""
+			if len(out.failures) > 0 {
+				extra = fmt.Sprintf(" %d 个字段未通过检查，仍保持选中。", len(out.failures))
+			}
+			m.refreshRules(done(len(out.applied)) + extra)
+			if len(out.failures) > 0 {
+				m.showError(strings.Join(out.failures, "\n"))
+			}
+		})
 	})
 }
 
@@ -909,6 +943,10 @@ func (m *Model) pickAll(on bool) {
 func (m *Model) applyRule(confirmed bool) bool {
 	col, ok := m.column(m.key.Peek())
 	if !ok || col.Covered {
+		return false
+	}
+	if msg := m.draft.numberError(); msg != "" {
+		m.draft.err.Set(msg)
 		return false
 	}
 	rule := m.draftRule()

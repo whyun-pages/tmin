@@ -284,3 +284,30 @@ func TestFitWindow(t *testing.T) {
 		}
 	}
 }
+
+// A bound that does not read as a number holds the rule back.
+func TestBadNumberBlocksApply(t *testing.T) {
+	m, _, tt := newTester(t)
+	openDemo(t, tt)
+	click(t, tt, "配置 订单")
+	click(t, tt, "数量")
+	before := m.ruleFor("订单!C")
+	if before.Kind != "number" {
+		t.Fatalf("订单!C is %q", before.Kind)
+	}
+	m.draft.minText.Set("")
+	tt.Frame()
+	if !m.dirty.Peek() || !tt.HasText("请输入数字") {
+		t.Fatalf("dirty %v; texts %q", m.dirty.Peek(), tt.Texts())
+	}
+	click(t, tt, "应用并确认")
+	if m.draft.err.Peek() != "最小值请输入数字。" || m.ruleFor("订单!C").Min != before.Min {
+		t.Fatalf("applied: err %q rule %+v", m.draft.err.Peek(), m.ruleFor("订单!C"))
+	}
+	m.draft.minText.Set("2")
+	tt.Frame()
+	click(t, tt, "应用并确认")
+	if r := m.ruleFor("订单!C"); r.Min != 2 || !r.Confirmed || m.dirty.Peek() {
+		t.Fatalf("rule %+v dirty %v err %q", r, m.dirty.Peek(), m.draft.err.Peek())
+	}
+}
