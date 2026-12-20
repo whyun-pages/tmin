@@ -47,3 +47,7 @@ go build -trimpath -ldflags "-s -w -H windowsgui" -o bin/tmin.exe .
 界面用 [MyGo](https://github.com/egoist/mygo) 的原生 UI 以 Go 编写（`ui_*.go`），由 GPU 绘制，不依赖 WebView、HTML 或 Node.js。`go run .` 可启动开发版本，修改界面后需重新运行。界面测试在无窗口环境下驱动整个流程；设置环境变量 `TMIN_PNG` 为一个已存在的目录后运行 `go test`，会把各步骤截图保存到该目录。依赖首次下载需要联网，编译后的应用处理数据无需联网。
 
 自动测试覆盖主外键映射、主键重复与孤立关联、日期顺序和循环依赖、数值约束、公式重算与缓存、原始敏感文本及附带对象清理、空值、配置复用和原文件保护。
+
+## 许可
+
+本项目以 [Apache License 2.0](LICENSE) 开源。

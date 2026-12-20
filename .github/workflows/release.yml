@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve version
+        id: version
+        run: |
+          $tag = '${{ github.ref_name }}'
+          if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') { throw "tag $tag 需为 vX.Y.Z 格式" }
+          "semver=$($Matches[1]).$($Matches[2]).$($Matches[3])" >> $env:GITHUB_OUTPUT
+          "msix=$($Matches[1]).$($Matches[2]).$($Matches[3]).0" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: go test ./... -timeout 120s
+
+      - name: Build exe
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          go build -trimpath -ldflags '-s -w -H windowsgui' -o dist/tmin.exe .
+          if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
+          $zip = "dist/tmin_${{ steps.version.outputs.semver }}_windows_x64.zip"
+          Compress-Archive -Path dist/tmin.exe, LICENSE, README.md -DestinationPath $zip
+
+      - name: Build MSIX (Microsoft Store)
+        run: ./packaging/msix/pack.ps1 -Version ${{ steps.version.outputs.msix }} -OutDir dist
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmin-msix-${{ steps.version.outputs.msix }}
+          path: dist/*.msix
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create '${{ github.ref_name }}' "dist/tmin_${{ steps.version.outputs.semver }}_windows_x64.zip" `
+            --title '替明 ${{ github.ref_name }}' --generate-notes

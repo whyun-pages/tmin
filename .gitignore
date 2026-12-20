@@ -2,3 +2,5 @@
 *.syso
 *.log
 *.tmp
+/store_apply/
+/dist/

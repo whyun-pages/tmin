@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>替明 - Excel 测试数据生成器</title>
+  <meta name="description" content="把含有真实业务数据的 Excel，变成结构相同、关联完整的虚构测试数据。全程在本机处理，不联网、不上传。">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#1d6474">
+  <meta property="og:title" content="替明 - Excel 测试数据生成器">
+  <meta property="og:description" content="把含有真实业务数据的 Excel，变成结构相同、关联完整的虚构测试数据。">
+  <meta property="og:image" content="images/02-rules.png">
+  <link rel="icon" href="images/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./">
+        <img src="images/icon.svg" alt="" width="32" height="32">
+        <span>替明</span>
+      </a>
+      <nav aria-label="页面导航">
+        <a href="#screens">截图</a>
+        <a href="#scope">适用范围</a>
+        <a href="https://github.com/whyun-pages/tmin">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="badge"><span class="dot" aria-hidden="true"></span>仅在本机处理</p>
+          <h1>真实 Excel 进，<br>虚构测试数据出</h1>
+          <p class="lead">替明把含有真实业务数据的工作簿，变成结构相同、关联完整的虚构数据，交给下游开发者理解表结构、实现业务逻辑，而无需接触真实记录。不联网、不上传、无需账号。</p>
+          <div class="actions">
+            <a class="btn primary" href="https://github.com/whyun-pages/tmin/releases">下载 Windows 版</a>
+            <a class="btn" href="https://github.com/whyun-pages/tmin">查看源代码</a>
+          </div>
+          <p class="note">适用于 Windows 10 / 11 · Apache-2.0 开源</p>
+        </div>
+        <figure class="hero-shot">
+          <img src="images/02-rules.png" width="2732" height="1536" alt="替明的字段规则界面：逐列选择主键、关联、随机数值、公式等替换方式">
+        </figure>
+      </div>
+    </section>
+
+
+    <section id="screens" class="section alt">
+      <div class="wrap">
+        <h2>三步完成交付</h2>
+        <ol class="steps">
+          <li>
+            <figure>
+              <img src="images/01-welcome.png" width="2732" height="1536" loading="lazy" alt="欢迎页：选择 Excel 工作簿或打开虚构演示">
+              <figcaption><strong>1 选择工作簿</strong>只展示表名、字段名和类型，不展示真实记录。也可以先打开虚构演示。</figcaption>
+            </figure>
+          </li>
+          <li>
+            <figure>
+              <img src="images/03-relations.png" width="2732" height="1536" loading="lazy" alt="主键与关联字段配置界面">
+              <figcaption><strong>2 确认替换规则</strong>逐列选择替换方式，主键与关联字段使用同一套新编号。</figcaption>
+            </figure>
+          </li>
+          <li>
+            <figure>
+              <img src="images/04-preview.png" width="2732" height="1536" loading="lazy" alt="生成预览界面">
+              <figcaption><strong>3 预览并导出</strong>预览每张表的前 8 行，导出内容与预览使用同一批生成值。</figcaption>
+            </figure>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="privacy" class="section">
+      <div class="wrap narrow">
+        <h2>你的数据不离开这台电脑</h2>
+        <p>替明不需要账号，不联网，不包含广告、统计或崩溃上报组件。原文件只读使用，不会被覆盖；原值与虚构值的对应关系只在本次生成时保存在内存中。</p>
+      </div>
+    </section>
+
+    <section id="scope" class="section alt">
+      <div class="wrap narrow">
+        <h2>适用范围</h2>
+        <ul class="plain">
+          <li>支持最大 32 MB、数据区域不超过 20 万个单元格的 <code>.xlsx</code> 文件。</li>
+          <li>每张表使用单行表头，表头以下为连续明细区域。</li>
+          <li>不支持 <code>.xls</code>、宏、加密文件和多层表头。</li>
+          <li>自动推断只提供建议，业务约束需要逐列确认。</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>© 2026 替明 · 以 <a href="https://github.com/whyun-pages/tmin/blob/main/LICENSE">Apache License 2.0</a> 开源</span>
+      <a href="https://github.com/whyun-pages/tmin/issues">反馈问题</a>
+    </div>
+  </footer>
+</body>
+</html>

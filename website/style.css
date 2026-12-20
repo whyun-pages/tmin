@@ -1,0 +1,138 @@
+:root {
+  color-scheme: light dark;
+  --brand: #1d6474;
+  --brand-deep: #134b57;
+  --accent: #e0ac50;
+  --mist: #b4ccd5;
+  --bg: light-dark(#ffffff, #0f1c20);
+  --bg-alt: light-dark(#f3f7f8, #142629);
+  --surface: light-dark(#ffffff, #1a2f33);
+  --text: light-dark(#1b2a2e, #e3ecee);
+  --muted: light-dark(#52656a, #9fb3b8);
+  --line: light-dark(#dce6e9, #29434a);
+  --link: light-dark(#1d6474, #8cc7d4);
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  line-height: 1.7;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--link); }
+code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; }
+
+h1, h2, h3 { line-height: 1.3; text-wrap: balance; }
+p { text-wrap: pretty; }
+
+.wrap { width: min(1160px, 100% - 2.5rem); margin-inline: auto; }
+.narrow { max-width: 760px; }
+
+/* 顶栏 */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--brand);
+  color: #fff;
+}
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 60px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  color: inherit;
+  text-decoration: none;
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+.topbar nav { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.topbar nav a { color: #fff; text-decoration: none; opacity: .9; }
+.topbar nav a:hover { opacity: 1; text-decoration: underline; }
+
+/* 首屏 */
+.hero {
+  background: var(--brand);
+  padding-block: 3rem 2rem;
+}
+.hero-inner { display: grid; gap: 2.5rem; }
+.hero-copy { color: #fff; max-width: 720px; }
+.hero h1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: .5rem 0 1rem; }
+.lead { font-size: 1.1rem; opacity: .95; margin: 0 0 1.5rem; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  margin: 0;
+  padding: .2rem .8rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, #fff 14%, transparent);
+  font-size: .9rem;
+}
+.dot { width: .55rem; height: .55rem; border-radius: 50%; background: #7fd6a4; }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.btn {
+  display: inline-block;
+  padding: .65rem 1.3rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #fff 60%, transparent);
+  color: #fff;
+  text-decoration: none;
+  font-weight: 600;
+}
+.btn:hover { background: color-mix(in srgb, #fff 12%, transparent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #1b2a2e; }
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 85%, #fff); }
+.btn:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.note { font-size: .9rem; opacity: .85; margin: 1rem 0 0; }
+
+.hero-shot, .steps figure { margin: 0; }
+.hero-shot img {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  box-shadow: 0 20px 50px rgb(0 0 0 / .18);
+}
+
+/* 区块 */
+.section { padding-block: 4rem; }
+.section.alt { background: var(--bg-alt); }
+.section h2 { font-size: clamp(1.5rem, 3vw, 2rem); margin: 0 0 2rem; }
+.narrow h2 { margin-bottom: 1rem; }
+
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2rem;
+}
+.steps img { border-radius: 10px; border: 1px solid var(--line); }
+.steps figcaption { margin-top: .8rem; color: var(--muted); }
+.steps figcaption strong { display: block; color: var(--text); font-size: 1.1rem; }
+
+.plain { padding-left: 1.2rem; margin: 0; }
+.plain li + li { margin-top: .4rem; }
+
+.footer { border-top: 1px solid var(--line); padding-block: 1.5rem; color: var(--muted); font-size: .9rem; }
+.footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+
+@media (min-width: 900px) {
+  .hero { padding-block: 4rem 3rem; }
+  .steps { grid-template-columns: repeat(3, 1fr); }
+}
+
+@supports not (color: light-dark(#000, #fff)) {
+  :root { --bg: #fff; --bg-alt: #f3f7f8; --surface: #fff; --text: #1b2a2e; --muted: #52656a; --line: #dce6e9; --link: #1d6474; }
+}
