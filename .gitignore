@@ -2,4 +2,3 @@
 *.syso
 *.log
 *.tmp
-/frontend/bindings/

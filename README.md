@@ -1,10 +1,10 @@
 # 替明
 
-替明是基于 Go、Wails v3 和 Excelize 的本地 Excel 测试数据生成工具。它按字段规则生成虚构数据，供下游开发者理解表结构、实现业务逻辑。运行时不调用云端服务、模型或远程页面，界面资源随程序内置。
+替明是基于 Go、MyGo 和 Excelize 的本地 Excel 测试数据生成工具。它按字段规则生成虚构数据，供下游开发者理解表结构、实现业务逻辑。运行时不调用云端服务、模型或远程页面，界面资源随程序内置。
 
 ## 使用
 
-Windows 用户可直接运行编译后的 `tmin.exe`。系统需要 Microsoft WebView2 Runtime。可先点击“打开虚构演示”，检查客户与订单关联、日期先后和金额公式的完整流程。
+Windows 用户可直接运行编译后的 `tmin.exe`，无需安装其他运行时。可先点击“打开虚构演示”，检查客户与订单关联、日期先后和金额公式的完整流程。
 
 选择 `.xlsx` 文件前，设置表头所在行。每张工作表须使用相同的表头行，表头以下为连续明细区域。导入后仅展示表名、字段名、推断类型、非空数量及最多三个原公式样例，不展示真实业务记录。不要将本机原公式样例截图作为脱敏结果交付。表头行设错时，可在左侧修改并重新读取，无需再次选择文件，仍存在的列会沿用已配置的规则并等待重新确认。
 
@@ -41,9 +41,9 @@ Windows 用户可直接运行编译后的 `tmin.exe`。系统需要 Microsoft We
 ```powershell
 go mod download
 go test ./... -timeout 90s
-go build -tags production -trimpath -ldflags "-s -w -H windowsgui" -o bin/tmin.exe .
+go build -trimpath -ldflags "-s -w -H windowsgui" -o bin/tmin.exe .
 ```
 
-界面使用原生 HTML、CSS 和 JavaScript，通过 Wails v3 服务绑定调用 Go，无需 Node.js 构建。`go run .` 可启动开发版本，修改界面后需重新运行；本版本未配置热更新。依赖首次下载需要联网，编译后的应用处理数据无需联网。
+界面用 [MyGo](https://github.com/egoist/mygo) 的原生 UI 以 Go 编写（`ui_*.go`），由 GPU 绘制，不依赖 WebView、HTML 或 Node.js。`go run .` 可启动开发版本，修改界面后需重新运行。界面测试在无窗口环境下驱动整个流程；设置环境变量 `TMIN_PNG` 为一个已存在的目录后运行 `go test`，会把各步骤截图保存到该目录。依赖首次下载需要联网，编译后的应用处理数据无需联网。
 
 自动测试覆盖主外键映射、主键重复与孤立关联、日期顺序和循环依赖、数值约束、公式重算与缓存、原始敏感文本及附带对象清理、空值、配置复用和原文件保护。
