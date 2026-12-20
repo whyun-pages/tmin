@@ -9,10 +9,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
 	"local/excel-synth/internal/synth"
 )
 
+// App holds the open workbook and the last generated result. The view calls
+// it from the main thread and from background goroutines, so it locks.
 type App struct {
 	mu         sync.Mutex
 	book       *synth.Book
@@ -21,19 +22,17 @@ type App struct {
 	result     *synth.Result
 	lastExport string
 }
+
 type Session struct {
 	Book   *synth.Book  `json:"book"`
 	Config synth.Config `json:"config"`
 	Demo   bool         `json:"demo"`
 }
 
-func (a *App) OpenWorkbook(headerRow int) (*Session, error) {
-	path, e := application.Get().Dialog.OpenFile().SetTitle("选择 Excel 数据表").AddFilter("Excel 工作簿", "*.xlsx").PromptForSingleSelection()
-	if e != nil {
-		return nil, errors.New("未能打开文件选择窗口")
-	}
-	if path == "" {
-		return nil, nil
+// OpenWorkbookFile reads the workbook at path, using headerRow as the header.
+func (a *App) OpenWorkbookFile(path string, headerRow int) (*Session, error) {
+	if !strings.EqualFold(filepath.Ext(path), ".xlsx") {
+		return nil, errors.New("首版仅支持 .xlsx，请先将旧版或宏工作簿另存为 .xlsx")
 	}
 	stat, e := os.Stat(path)
 	if e != nil {
@@ -161,23 +160,32 @@ func (a *App) GeneratePreview(c synth.Config) (*PreviewResponse, error) {
 	return &PreviewResponse{Result: result}, nil
 }
 
-func (a *App) Export(c synth.Config) (string, error) {
+// CanExport reports why the previewed result cannot be exported with c, before
+// the save dialog opens.
+func (a *App) CanExport(c synth.Config) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.canExport(c)
+}
+
+func (a *App) canExport(c synth.Config) error {
 	if a.result == nil {
-		return "", errors.New("请先生成并检查预览")
+		return errors.New("请先生成并检查预览")
 	}
 	current, _ := json.Marshal(c)
 	previous, _ := json.Marshal(a.result.Config)
 	if string(current) != string(previous) {
-		return "", errors.New("规则已发生变化，请重新生成预览")
+		return errors.New("规则已发生变化，请重新生成预览")
 	}
-	path, e := application.Get().Dialog.SaveFile().SetMessage("保存测试数据工作簿").SetFilename("测试数据.xlsx").AddFilter("Excel 工作簿", "*.xlsx").PromptForSingleSelection()
-	if e != nil {
-		return "", errors.New("未能打开保存窗口")
-	}
-	if path == "" {
-		return "", nil
+	return nil
+}
+
+// ExportTo writes the previewed workbook to path and returns the path written.
+func (a *App) ExportTo(c synth.Config, path string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.canExport(c); e != nil {
+		return "", e
 	}
 	if filepath.Ext(path) == "" {
 		path += ".xlsx"
@@ -188,38 +196,32 @@ func (a *App) Export(c synth.Config) (string, error) {
 	if sameFile(path, a.sourcePath) {
 		return "", errors.New("不能覆盖原始工作簿，请选择新的文件名")
 	}
-	if e = atomicWrite(path, a.result.Bytes); e != nil {
+	if e := atomicWrite(path, a.result.Bytes); e != nil {
 		return "", fmt.Errorf("保存失败，请检查目标文件是否已被 Excel 占用：%w", e)
 	}
 	a.lastExport = path
 	return path, nil
 }
 
-// RevealExport shows the most recently exported workbook in the file manager.
-func (a *App) RevealExport() error {
+// LastExport returns the most recently exported workbook, if it still exists.
+func (a *App) LastExport() (string, error) {
 	a.mu.Lock()
 	path := a.lastExport
 	a.mu.Unlock()
 	if path == "" {
-		return errors.New("尚未导出文件")
+		return "", errors.New("尚未导出文件")
 	}
 	if _, e := os.Stat(path); e != nil {
-		return errors.New("导出的文件已被移动或删除")
+		return "", errors.New("导出的文件已被移动或删除")
 	}
-	return revealFile(path)
+	return path, nil
 }
 
-func (a *App) SaveConfig(c synth.Config) (string, error) {
+// SaveConfigTo writes the rules to path and returns the path written.
+func (a *App) SaveConfigTo(c synth.Config, path string) (string, error) {
 	data, e := synth.ConfigJSON(c)
 	if e != nil {
 		return "", e
-	}
-	path, e := application.Get().Dialog.SaveFile().SetMessage("保存字段规则").SetFilename("替明规则.json").AddFilter("规则配置", "*.json").PromptForSingleSelection()
-	if e != nil {
-		return "", e
-	}
-	if path == "" {
-		return "", nil
 	}
 	if filepath.Ext(path) == "" {
 		path += ".json"
@@ -243,14 +245,8 @@ type ImportResponse struct {
 	Unmatched []string     `json:"unmatched"`
 }
 
-func (a *App) LoadConfig() (*ImportResponse, error) {
-	path, e := application.Get().Dialog.OpenFile().SetTitle("导入字段规则").AddFilter("规则配置", "*.json").PromptForSingleSelection()
-	if e != nil {
-		return nil, e
-	}
-	if path == "" {
-		return nil, nil
-	}
+// LoadConfigFrom reads rules from path and keeps those that match the open workbook.
+func (a *App) LoadConfigFrom(path string) (*ImportResponse, error) {
 	f, e := os.Open(path)
 	if e != nil {
 		return nil, errors.New("无法读取配置文件")
